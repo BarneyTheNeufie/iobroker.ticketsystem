@@ -10,6 +10,7 @@ class Ticketsystem extends utils.Adapter {
         });
         this.sqlInstance = 'sql.0';
         this.telegramInstance = 'telegram.0';
+        this.webUrl = 'http://192.168.1.246:8081/adapter/ticketsystem/edit.html';
         this.pendingDateInput = {}; // merkt sich pro User, für welches Ticket ein Freitext-Datum erwartet wird
         this.overdueTimer = null;
 
@@ -20,7 +21,7 @@ class Ticketsystem extends utils.Adapter {
     }
 
     async onReady() {
-        this.log.info('Ticketsystem v0.2.2 (SQLite3 via ' + this.sqlInstance + ' + Telegram) gestartet.');
+        this.log.info('Ticketsystem v0.2.2 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
 
         await this.ensureObjects();
         await this.initDatabase();
@@ -89,14 +90,13 @@ class Ticketsystem extends utils.Adapter {
                     title TEXT NOT NULL,
                     status TEXT DEFAULT 'open',
                     priority TEXT DEFAULT 'normal',
-                    source TEXT DEFAULT 'manual',
+                    source TEXT DEFAULT 'Rüdiger',
                     owner TEXT DEFAULT '',
                     due_date TEXT DEFAULT '',
                     created_at TEXT,
                     updated_at TEXT
                 )
             `);
-            // Migration für bestehende Datenbanken aus v0.2.0 / v0.2.1
             try { await this.querySql("ALTER TABLE ts_tickets ADD COLUMN owner TEXT DEFAULT ''"); } catch (e) {}
             try { await this.querySql("ALTER TABLE ts_tickets ADD COLUMN due_date TEXT DEFAULT ''"); } catch (e) {}
 
@@ -135,13 +135,15 @@ class Ticketsystem extends utils.Adapter {
     }
 
     async onStateChange(id, state) {
-        if (!state || state.ack) return;
+        if (!state) return;
 
-        // Telegram Rückkanal (Buttons & Freitext-Datum)
+        // WICHTIG: Telegram-Rückkanal MUSS VOR state.ack abgefangen werden, da telegram.0 ack: true setzt!
         if (id === `${this.telegramInstance}.communicate.request` && state.val) {
             await this.handleTelegramRequest(String(state.val).trim());
             return;
         }
+
+        if (state.ack) return;
 
         // Neues Ticket anlegen
         if (id.endsWith('.create') && state.val) {
@@ -189,7 +191,8 @@ class Ticketsystem extends utils.Adapter {
         try {
             const parsed = JSON.parse(rawVal);
             title = String(parsed.text || parsed.title || '').trim();
-            source = String(parsed.user || parsed.source || 'Rüdiger').trim();
+            const rawSource = String(parsed.user || parsed.source || 'Rüdiger').trim();
+            source = rawSource.toLowerCase() === 'smartwatch' ? 'Rüdiger' : rawSource;
             owner = String(parsed.owner || '').trim();
             dueDate = String(parsed.due_date || '').trim();
             priority = parsed.priority || priority;
@@ -215,7 +218,6 @@ class Ticketsystem extends utils.Adapter {
             await this.writeCentralLog(`Neues Ticket ${code} erstellt: "${title}" (${source})`, 'success');
             this.log.info(`SQL-Ticket erstellt: ${code} – "${title}" (${source})`);
 
-            // Direkt als interaktive Bearbeitungskarte an Telegram senden
             const inserted = await this.querySql(`SELECT * FROM ts_tickets WHERE ticket_code='${this.esc(code)}' ORDER BY id DESC LIMIT 1`);
             if (inserted && inserted[0]) {
                 this.sendTicketCard(inserted[0], '🆕 Neues Ticket');
@@ -236,7 +238,8 @@ class Ticketsystem extends utils.Adapter {
             `${prefix} <b>${t.ticket_code || 'T-' + t.id}</b> – ${t.title}\n` +
             `👤 Owner: <b>${owner}</b>\n` +
             `📅 Fällig: <b>${due}</b>\n` +
-            `📌 Status: <b>${statusTxt}</b> | Quelle: ${t.source || '-'}`;
+            `📌 Status: <b>${statusTxt}</b> | Quelle: ${t.source || '-'}\n` +
+            `🌐 <a href="${this.webUrl}">Im Browser öffnen &amp; bearbeiten</a>`;
 
         this.sendTo(this.telegramInstance, 'send', {
             text,

@@ -4,8 +4,8 @@
     "version": "0.2.2",
     "news": {
       "0.2.2": {
-        "en": "Added owner & due_date SQL columns, REST-API update state, overdue check and interactive Telegram ticket editing",
-        "de": "Owner & Fälligkeitsdatum in SQLite3, REST-API Update-Datenpunkt, Fälligkeits-Check und interaktive Telegram-Bearbeitung hinzugefügt"
+        "en": "Fixed Telegram ack handling, Ticket/Tickets regex, real user source, owner & due_date SQL columns, REST-API update state and web edit page",
+        "de": "Telegram-Button-Fix (ack: true), Ticket/Tickets-Erkennung, echter User als Quelle, Owner & Fälligkeitsdatum in SQLite3, REST-API Update und edit.html Web-Oberfläche"
       },
       "0.2.1": {
         "en": "Added admin/index.html for tickets and shopping list",
