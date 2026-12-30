@@ -1,7 +1,7 @@
 {
   "name": "iobroker.ticketsystem",
-  "version": "0.2.1",
-  "description": "ioBroker Ticketsystem für Aufgaben und Sprach-Tickets",
+  "version": "0.2.2",
+  "description": "ioBroker Ticketsystem mit SQLite3 (sql.0), Einkaufsliste, REST-API und interaktiver Telegram-Bearbeitung",
   "author": {
     "name": "BarneyTheNeufie"
   },
@@ -16,7 +16,9 @@
     "ioBroker",
     "Smart Home",
     "Tickets",
-    "Tasks"
+    "Tasks",
+    "SQLite",
+    "Telegram"
   ],
   "dependencies": {
     "@iobroker/adapter-core": "^3.2.3"

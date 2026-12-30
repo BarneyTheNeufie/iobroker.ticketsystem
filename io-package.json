@@ -1,14 +1,19 @@
 {
   "common": {
     "name": "ticketsystem",
-    "version": "0.2.1",
-    "adminUI": {
-      "config": "html"
-    },
+    "version": "0.2.2",
     "news": {
-      "0.1.0": {
-        "en": "Initial release with voice ticket creation and status tracking",
-        "de": "Erstversion mit Sprach-Ticket-Erstellung und Status-Verwaltung"
+      "0.2.2": {
+        "en": "Added owner & due_date SQL columns, REST-API update state, overdue check and interactive Telegram ticket editing",
+        "de": "Owner & Fälligkeitsdatum in SQLite3, REST-API Update-Datenpunkt, Fälligkeits-Check und interaktive Telegram-Bearbeitung hinzugefügt"
+      },
+      "0.2.1": {
+        "en": "Added admin/index.html for tickets and shopping list",
+        "de": "admin/index.html für Tickets und Einkaufsliste hinzugefügt"
+      },
+      "0.2.0": {
+        "en": "SQLite3 integration via sql.0",
+        "de": "SQLite3-Anbindung über sql.0"
       }
     },
     "title": "Ticketsystem",
@@ -17,8 +22,8 @@
       "de": "Ticketsystem"
     },
     "desc": {
-      "en": "Local ticket and task management adapter for ioBroker",
-      "de": "Lokaler Ticket- und Aufgaben-Adapter für ioBroker"
+      "en": "Local ticket and shopping list adapter with SQLite3 and Telegram workflow",
+      "de": "Lokaler Ticket- und Einkaufslisten-Adapter mit SQLite3 und Telegram-Steuerung"
     },
     "authors": [
       "BarneyTheNeufie"
@@ -34,6 +39,9 @@
     "compact": true,
     "connectionType": "local",
     "dataSource": "push",
+    "adminUI": {
+      "config": "html"
+    },
     "dependencies": [
       {
         "js-controller": ">=5.0.0"
@@ -59,14 +67,53 @@
       "native": {}
     },
     {
-      "_id": "tickets_json",
+      "_id": "update_ticket",
       "type": "state",
       "common": {
-        "name": "Alle Tickets als JSON-Liste",
+        "name": "Ticket per REST-API/JSON aktualisieren",
         "type": "string",
         "role": "json",
         "read": true,
         "write": true,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "shopping_add",
+      "type": "state",
+      "common": {
+        "name": "Neuer Einkaufslisten-Eintrag",
+        "type": "string",
+        "role": "text",
+        "read": true,
+        "write": true,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "tickets_json",
+      "type": "state",
+      "common": {
+        "name": "Alle Tickets aus SQL (JSON)",
+        "type": "string",
+        "role": "json",
+        "read": true,
+        "write": false,
+        "def": "[]"
+      },
+      "native": {}
+    },
+    {
+      "_id": "shopping_json",
+      "type": "state",
+      "common": {
+        "name": "Einkaufsliste aus SQL (JSON)",
+        "type": "string",
+        "role": "json",
+        "read": true,
+        "write": false,
         "def": "[]"
       },
       "native": {}
@@ -85,10 +132,36 @@
       "native": {}
     },
     {
+      "_id": "shopping_count",
+      "type": "state",
+      "common": {
+        "name": "Anzahl offener Einkaufs-Einträge",
+        "type": "number",
+        "role": "value",
+        "read": true,
+        "write": false,
+        "def": 0
+      },
+      "native": {}
+    },
+    {
       "_id": "last_ticket",
       "type": "state",
       "common": {
         "name": "Zuletzt erstelltes Ticket",
+        "type": "string",
+        "role": "text",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "last_shopping",
+      "type": "state",
+      "common": {
+        "name": "Zuletzt hinzugefügter Einkauf",
         "type": "string",
         "role": "text",
         "read": true,
