@@ -1,6 +1,6 @@
 {
   "name": "iobroker.ticketsystem",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "ioBroker Ticketsystem für Aufgaben und Sprach-Tickets",
   "author": {
     "name": "BarneyTheNeufie"
