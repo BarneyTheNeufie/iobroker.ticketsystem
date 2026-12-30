@@ -1,6 +1,6 @@
 {
   "name": "iobroker.ticketsystem",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ioBroker Ticketsystem für Aufgaben und Sprach-Tickets",
   "author": {
     "name": "BarneyTheNeufie"
@@ -9,7 +9,8 @@
   "main": "main.js",
   "files": [
     "io-package.json",
-    "main.js"
+    "main.js",
+    "admin"
   ],
   "keywords": [
     "ioBroker",

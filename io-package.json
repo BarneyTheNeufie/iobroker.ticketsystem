@@ -1,7 +1,10 @@
 {
   "common": {
     "name": "ticketsystem",
-    "version": "0.1.0",
+    "version": "0.1.1",
+    "adminUI": {
+      "config": "html"
+    },
     "news": {
       "0.1.0": {
         "en": "Initial release with voice ticket creation and status tracking",
