@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticketsystem v0.1.1</title>
+  <title>Ticketsystem v0.2.0 (SQL)</title>
   <script type="text/javascript" src="../../lib/js/jquery-3.2.1.min.js"></script>
   <script type="text/javascript" src="../../socket.io/socket.io.js"></script>
   <script type="text/javascript" src="../../js/translate.js"></script>
@@ -30,6 +30,20 @@
     }
     .ts-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
     .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #2b7de9; color: #fff; }
+    .badge-sql { background: #0f766e; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tab-btn {
+      padding: 8px 16px;
+      border: 1px solid #2d3748;
+      border-radius: 6px;
+      background: #1e2532;
+      color: #cbd5e1;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active { background: #2b7de9; color: #fff; border-color: #2b7de9; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
     .card {
       background: #1e2532;
       border: 1px solid #2d3748;
@@ -69,73 +83,114 @@
     .pill-open { background: #1e3a8a; color: #93c5fd; }
     .pill-in_progress { background: #78350f; color: #fde047; }
     .pill-done { background: #14532d; color: #86efac; }
+    .done-text { text-decoration: line-through; color: #64748b; }
   </style>
 </head>
 <body>
   <div class="ts-header">
     <div class="ts-title">
       <span>Ticketsystem</span>
-      <span class="badge">v0.1.1</span>
+      <span class="badge">v0.2.0</span>
+      <span class="badge badge-sql">SQLite3 (sql.0)</span>
     </div>
-    <div>Offene Tickets: <strong id="openCount">0</strong></div>
-  </div>
-
-  <div class="card">
     <div class="row">
-      <input type="text" id="newTicketText" placeholder="Neues Ticket eingeben..." style="flex:1; min-width:220px;" />
-      <select id="newTicketPrio">
-        <option value="normal">Priorität: Normal</option>
-        <option value="high">Priorität: Hoch</option>
-        <option value="low">Priorität: Niedrig</option>
-      </select>
-      <button type="button" class="btn-ts btn-green" id="btnAddTicket">Ticket anlegen</button>
+      <span>Offene Tickets: <strong id="openCount">0</strong></span>
+      <span style="color:#475569;">|</span>
+      <span>Einkauf offen: <strong id="shopCount">0</strong></span>
+      <button type="button" class="btn-ts btn-xs" id="btnReloadAll">↻ Aktualisieren</button>
     </div>
   </div>
 
-  <div class="card">
-    <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+  <div class="tabs">
+    <button type="button" class="tab-btn active" data-tab="tickets">Tickets</button>
+    <button type="button" class="tab-btn" data-tab="shopping">Einkaufsliste</button>
+  </div>
+
+  <!-- REITER 1: TICKETS -->
+  <div class="tab-pane active" id="pane-tickets">
+    <div class="card">
       <div class="row">
-        <label>Filter:
-          <select id="statusFilter">
-            <option value="active">Offen &amp; In Arbeit</option>
-            <option value="all">Alle Tickets</option>
-            <option value="open">Nur Offen</option>
-            <option value="in_progress">Nur In Arbeit</option>
-            <option value="done">Nur Erledigt</option>
-          </select>
-        </label>
-        <label>Standard-Priorität (Adapter):
-          <select id="defaultPriority" class="value">
-            <option value="normal">Normal</option>
-            <option value="high">Hoch</option>
-            <option value="low">Niedrig</option>
-          </select>
-        </label>
+        <input type="text" id="newTicketText" placeholder="Neues Ticket eingeben..." style="flex:1; min-width:220px;" />
+        <select id="newTicketPrio">
+          <option value="normal">Priorität: Normal</option>
+          <option value="high">Priorität: Hoch</option>
+          <option value="low">Priorität: Niedrig</option>
+        </select>
+        <button type="button" class="btn-ts btn-green" id="btnAddTicket">Ticket anlegen</button>
       </div>
-      <button type="button" class="btn-ts" id="btnReload">Aktualisieren</button>
     </div>
 
-    <table>
-      <thead>
-        <tr>
-          <th>ID</th>
-          <th>Titel</th>
-          <th>Status</th>
-          <th>Priorität</th>
-          <th>Quelle</th>
-          <th>Aktionen</th>
-        </tr>
-      </thead>
-      <tbody id="ticketBody">
-        <tr><td colspan="6" style="text-align:center; color:#94a3b8; padding:16px;">Lade Tickets...</td></tr>
-      </tbody>
-    </table>
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+        <div class="row">
+          <label>Filter:
+            <select id="statusFilter">
+              <option value="active">Offen &amp; In Arbeit</option>
+              <option value="all">Alle Tickets</option>
+              <option value="open">Nur Offen</option>
+              <option value="in_progress">Nur In Arbeit</option>
+              <option value="done">Nur Erledigt</option>
+            </select>
+          </label>
+          <label>Standard-Priorität (Adapter):
+            <select id="defaultPriority" class="value">
+              <option value="normal">Normal</option>
+              <option value="high">Hoch</option>
+              <option value="low">Niedrig</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Titel</th>
+            <th>Status</th>
+            <th>Priorität</th>
+            <th>Quelle</th>
+            <th>Aktionen</th>
+          </tr>
+        </thead>
+        <tbody id="ticketBody">
+          <tr><td colspan="6" style="text-align:center; color:#94a3b8; padding:16px;">Lade SQL-Tickets...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- REITER 2: EINKAUFSLISTE -->
+  <div class="tab-pane" id="pane-shopping">
+    <div class="card">
+      <div class="row">
+        <input type="text" id="newShopText" placeholder="Neuen Einkauf eingeben (z. B. Milch und Butter)..." style="flex:1; min-width:220px;" />
+        <button type="button" class="btn-ts btn-green" id="btnAddShop">Hinzufügen</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:40px;">Status</th>
+            <th>Eintrag</th>
+            <th>Quelle</th>
+            <th style="width:160px;">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody id="shopBody">
+          <tr><td colspan="4" style="text-align:center; color:#94a3b8; padding:16px;">Lade Einkaufsliste...</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <script>
     (function () {
       const inst = 'ticketsystem.' + (typeof window.instance === 'number' ? window.instance : 0);
       let tickets = [];
+      let shopping = [];
       let onChangeCb = null;
 
       function getSock() {
@@ -148,10 +203,18 @@
         return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       }
 
-      function render() {
+      function sendAdapterMsg(cmd, payload, cb) {
+        const sock = getSock();
+        if (!sock) return;
+        sock.emit('sendTo', inst, cmd, payload, (res) => {
+          if (cb) cb(res);
+          setTimeout(loadAll, 250);
+        });
+      }
+
+      function renderTickets() {
         const filter = document.getElementById('statusFilter').value;
-        const openCount = tickets.filter((t) => t.status !== 'done').length;
-        document.getElementById('openCount').textContent = String(openCount);
+        document.getElementById('openCount').textContent = String(tickets.filter((t) => t.status !== 'done').length);
 
         const list = tickets.filter((t) => {
           if (filter === 'active') return t.status !== 'done';
@@ -168,42 +231,68 @@
         const labelMap = { open: 'Offen', in_progress: 'In Arbeit', done: 'Erledigt' };
         tbody.innerHTML = list.map((t) => `
           <tr>
-            <td style="white-space:nowrap; font-family:monospace;">${escapeHtml(t.id)}</td>
+            <td style="white-space:nowrap; font-family:monospace;">${escapeHtml(t.ticket_code || t.id)}</td>
             <td>${escapeHtml(t.title)}</td>
             <td><span class="pill pill-${escapeHtml(t.status)}">${labelMap[t.status] || escapeHtml(t.status)}</span></td>
             <td>${escapeHtml(t.priority || 'normal')}</td>
             <td>${escapeHtml(t.source || 'manual')}</td>
             <td style="white-space:nowrap;">
-              ${t.status !== 'in_progress' && t.status !== 'done' ? `<button class="btn-ts btn-orange btn-xs" data-act="in_progress" data-id="${escapeHtml(t.id)}">Starten</button>` : ''}
-              ${t.status !== 'done' ? `<button class="btn-ts btn-green btn-xs" data-act="done" data-id="${escapeHtml(t.id)}">Erledigen</button>` : `<button class="btn-ts btn-xs" data-act="open" data-id="${escapeHtml(t.id)}">Wieder öffnen</button>`}
-              <button class="btn-ts btn-red btn-xs" data-act="delete" data-id="${escapeHtml(t.id)}">Löschen</button>
+              ${t.status === 'open' ? `<button class="btn-ts btn-orange btn-xs" data-tact="in_progress" data-id="${escapeHtml(t.id)}">Starten</button>` : ''}
+              ${t.status !== 'done' ? `<button class="btn-ts btn-green btn-xs" data-tact="done" data-id="${escapeHtml(t.id)}">Erledigen</button>` : `<button class="btn-ts btn-xs" data-tact="open" data-id="${escapeHtml(t.id)}">Wieder öffnen</button>`}
+              <button class="btn-ts btn-red btn-xs" data-tact="delete" data-id="${escapeHtml(t.id)}">Löschen</button>
             </td>
           </tr>
         `).join('');
       }
 
-      function saveTickets() {
-        const sock = getSock();
-        if (!sock) return;
-        sock.emit('setState', `${inst}.tickets_json`, { val: JSON.stringify(tickets, null, 2), ack: false });
-        render();
+      function renderShopping() {
+        document.getElementById('shopCount').textContent = String(shopping.filter((s) => Number(s.done) === 0).length);
+        const tbody = document.getElementById('shopBody');
+        if (shopping.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94a3b8; padding:16px;">Einkaufsliste ist leer.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = shopping.map((s) => {
+          const isDone = Number(s.done) === 1;
+          return `
+            <tr>
+              <td><span class="pill ${isDone ? 'pill-done' : 'pill-open'}">${isDone ? '✓' : 'Offen'}</span></td>
+              <td class="${isDone ? 'done-text' : ''}">${escapeHtml(s.item)}</td>
+              <td>${escapeHtml(s.source || 'voice')}</td>
+              <td style="white-space:nowrap;">
+                <button class="btn-ts ${isDone ? '' : 'btn-green'} btn-xs" data-sact="toggle" data-done="${isDone ? 0 : 1}" data-id="${escapeHtml(s.id)}">${isDone ? 'Offen' : 'Erledigt'}</button>
+                <button class="btn-ts btn-red btn-xs" data-sact="delete" data-id="${escapeHtml(s.id)}">Löschen</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
       }
 
-      function loadTickets() {
+      function loadAll() {
         const sock = getSock();
         if (!sock) return;
         sock.emit('getState', `${inst}.tickets_json`, (err, st) => {
           if (!err && st && st.val) {
-            try {
-              const parsed = JSON.parse(st.val);
-              tickets = Array.isArray(parsed) ? parsed : [];
-            } catch {
-              tickets = [];
-            }
+            try { tickets = JSON.parse(st.val) || []; } catch { tickets = []; }
           }
-          render();
+          renderTickets();
+        });
+        sock.emit('getState', `${inst}.shopping_json`, (err, st) => {
+          if (!err && st && st.val) {
+            try { shopping = JSON.parse(st.val) || []; } catch { shopping = []; }
+          }
+          renderShopping();
         });
       }
+
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+          document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
+          btn.classList.add('active');
+          document.getElementById('pane-' + btn.getAttribute('data-tab')).classList.add('active');
+        });
+      });
 
       document.getElementById('btnAddTicket').addEventListener('click', () => {
         const inp = document.getElementById('newTicketText');
@@ -212,34 +301,44 @@
         const prio = document.getElementById('newTicketPrio').value;
         const sock = getSock();
         if (sock) {
-          sock.emit('setState', `${inst}.create`, {
-            val: JSON.stringify({ text, priority: prio, source: 'admin' }),
-            ack: false
-          });
+          sock.emit('setState', `${inst}.create`, { val: JSON.stringify({ text, priority: prio, source: 'admin' }), ack: false });
         }
         inp.value = '';
-        setTimeout(loadTickets, 400);
+        setTimeout(loadAll, 450);
+      });
+
+      document.getElementById('btnAddShop').addEventListener('click', () => {
+        const inp = document.getElementById('newShopText');
+        const text = (inp.value || '').trim();
+        if (!text) return;
+        const sock = getSock();
+        if (sock) {
+          sock.emit('setState', `${inst}.shopping_add`, { val: text, ack: false });
+        }
+        inp.value = '';
+        setTimeout(loadAll, 450);
       });
 
       document.getElementById('ticketBody').addEventListener('click', (e) => {
-        const btn = e.target.closest('button[data-act]');
+        const btn = e.target.closest('button[data-tact]');
         if (!btn) return;
-        const act = btn.getAttribute('data-act');
-        const id = btn.getAttribute('data-id');
-        if (act === 'delete') {
-          tickets = tickets.filter((t) => t.id !== id);
-        } else {
-          const item = tickets.find((t) => t.id === id);
-          if (item) {
-            item.status = act;
-            item.updatedAt = new Date().toISOString();
-          }
-        }
-        saveTickets();
+        const act = btn.getAttribute('data-tact');
+        const id = Number(btn.getAttribute('data-id'));
+        if (act === 'delete') sendAdapterMsg('deleteTicket', { id });
+        else sendAdapterMsg('updateTicketStatus', { id, status: act });
       });
 
-      document.getElementById('statusFilter').addEventListener('change', render);
-      document.getElementById('btnReload').addEventListener('click', loadTickets);
+      document.getElementById('shopBody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-sact]');
+        if (!btn) return;
+        const act = btn.getAttribute('data-sact');
+        const id = Number(btn.getAttribute('data-id'));
+        if (act === 'delete') sendAdapterMsg('deleteShopping', { id });
+        else sendAdapterMsg('toggleShopping', { id, done: Number(btn.getAttribute('data-done')) === 1 });
+      });
+
+      document.getElementById('statusFilter').addEventListener('change', renderTickets);
+      document.getElementById('btnReloadAll').addEventListener('click', () => sendAdapterMsg('refresh', {}));
 
       window.load = function (settings, onChange) {
         onChangeCb = onChange;
@@ -249,17 +348,15 @@
         document.getElementById('defaultPriority').addEventListener('change', () => {
           if (onChangeCb) onChangeCb();
         });
-        loadTickets();
+        loadAll();
         if (onChange) onChange(false);
       };
 
       window.save = function (callback) {
-        callback({
-          defaultPriority: document.getElementById('defaultPriority').value
-        });
+        callback({ defaultPriority: document.getElementById('defaultPriority').value });
       };
 
-      setTimeout(loadTickets, 300);
+      setTimeout(loadAll, 300);
     })();
   </script>
 </body>
