@@ -1,0 +1,98 @@
+{
+  "common": {
+    "name": "ticketsystem",
+    "version": "0.1.0",
+    "news": {
+      "0.1.0": {
+        "en": "Initial release with voice ticket creation and status tracking",
+        "de": "Erstversion mit Sprach-Ticket-Erstellung und Status-Verwaltung"
+      }
+    },
+    "title": "Ticketsystem",
+    "titleLang": {
+      "en": "Ticket System",
+      "de": "Ticketsystem"
+    },
+    "desc": {
+      "en": "Local ticket and task management adapter for ioBroker",
+      "de": "Lokaler Ticket- und Aufgaben-Adapter für ioBroker"
+    },
+    "authors": [
+      "BarneyTheNeufie"
+    ],
+    "licenseInformation": {
+      "type": "free",
+      "license": "MIT"
+    },
+    "platform": "Javascript/Node.js",
+    "main": "main.js",
+    "mode": "daemon",
+    "type": "logic",
+    "compact": true,
+    "connectionType": "local",
+    "dataSource": "push",
+    "dependencies": [
+      {
+        "js-controller": ">=5.0.0"
+      }
+    ]
+  },
+  "native": {
+    "defaultPriority": "normal"
+  },
+  "objects": [],
+  "instanceObjects": [
+    {
+      "_id": "create",
+      "type": "state",
+      "common": {
+        "name": "Neues Ticket anlegen (Text oder JSON)",
+        "type": "string",
+        "role": "json",
+        "read": true,
+        "write": true,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "tickets_json",
+      "type": "state",
+      "common": {
+        "name": "Alle Tickets als JSON-Liste",
+        "type": "string",
+        "role": "json",
+        "read": true,
+        "write": true,
+        "def": "[]"
+      },
+      "native": {}
+    },
+    {
+      "_id": "open_count",
+      "type": "state",
+      "common": {
+        "name": "Anzahl offener Tickets",
+        "type": "number",
+        "role": "value",
+        "read": true,
+        "write": false,
+        "def": 0
+      },
+      "native": {}
+    },
+    {
+      "_id": "last_ticket",
+      "type": "state",
+      "common": {
+        "name": "Zuletzt erstelltes Ticket",
+        "type": "string",
+        "role": "text",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    }
+  ]
+}

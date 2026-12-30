@@ -1,0 +1,26 @@
+{
+  "name": "iobroker.ticketsystem",
+  "version": "0.1.0",
+  "description": "ioBroker Ticketsystem für Aufgaben und Sprach-Tickets",
+  "author": {
+    "name": "BarneyTheNeufie"
+  },
+  "license": "MIT",
+  "main": "main.js",
+  "files": [
+    "io-package.json",
+    "main.js"
+  ],
+  "keywords": [
+    "ioBroker",
+    "Smart Home",
+    "Tickets",
+    "Tasks"
+  ],
+  "dependencies": {
+    "@iobroker/adapter-core": "^3.2.3"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
