@@ -1,8 +1,12 @@
 {
   "common": {
     "name": "ticketsystem",
-    "version": "0.2.2",
+    "version": "0.3.0",
     "news": {
+      "0.3.0": {
+        "en": "Added editable ticket areas, completion workflow, optional ticket plans and subtasks, plus a completed shopping view",
+        "de": "Bearbeitbare Ticketbereiche, Vervollständigungsstatus, optionale Ablaufpläne und Teilerfolge sowie Ansicht besorgter Einkäufe hinzugefügt"
+      },
       "0.2.2": {
         "en": "Fixed Telegram ack handling, Ticket/Tickets regex, real user source, owner & due_date SQL columns, REST-API update state and web edit page",
         "de": "Telegram-Button-Fix (ack: true), Ticket/Tickets-Erkennung, echter User als Quelle, Owner & Fälligkeitsdatum in SQLite3, REST-API Update und edit.html Web-Oberfläche"
@@ -49,7 +53,11 @@
     ]
   },
   "native": {
-    "defaultPriority": "normal"
+    "defaultPriority": "normal",
+    "areas": [
+      "Smarthome",
+      "Webseite"
+    ]
   },
   "objects": [],
   "instanceObjects": [
@@ -102,6 +110,19 @@
         "read": true,
         "write": false,
         "def": "[]"
+      },
+      "native": {}
+    },
+    {
+      "_id": "areas_json",
+      "type": "state",
+      "common": {
+        "name": "Verfügbare Ticketbereiche (JSON)",
+        "type": "string",
+        "role": "json",
+        "read": true,
+        "write": false,
+        "def": "[\"Smarthome\",\"Webseite\"]"
       },
       "native": {}
     },

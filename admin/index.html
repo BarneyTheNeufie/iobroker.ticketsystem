@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticketsystem v0.2.2 (SQL + Telegram)</title>
+  <title>Ticketsystem v0.3.0 (SQL + Telegram)</title>
   <script type="text/javascript" src="../../lib/js/jquery-3.2.1.min.js"></script>
   <script type="text/javascript" src="../../socket.io/socket.io.js"></script>
   <script type="text/javascript" src="../../js/translate.js"></script>
@@ -33,16 +33,26 @@
     th { background: #263042; color: #f1f5f9; }
     .pill { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 700; }
     .pill-open { background: #1e3a8a; color: #93c5fd; }
+    .pill-to_complete { background: #713f12; color: #fde68a; }
     .pill-in_progress { background: #78350f; color: #fde047; }
     .pill-done { background: #14532d; color: #86efac; }
     .done-text { text-decoration: line-through; color: #64748b; }
+    .modal { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 18px; background: #000a; }
+    .modal[hidden] { display: none; }
+    .modal-card { width: min(760px, 100%); max-height: 90vh; overflow-y: auto; background: #1e2532; border: 1px solid #475569; border-radius: 8px; padding: 16px; }
+    textarea { width: 100%; min-height: 90px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 8px; font: inherit; }
+    .step-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+    .step-row label { flex: 1; }
+    .history-row { padding: 6px 0; border-bottom: 1px solid #2c3648; }
+    .area-row { display: flex; align-items: center; gap: 6px; }
+    .area-row input { min-width: 150px; }
   </style>
 </head>
 <body>
   <div class="ts-header">
     <div class="ts-title">
       <span>Ticketsystem</span>
-      <span class="badge">v0.2.2</span>
+      <span class="badge">v0.3.0</span>
       <span class="badge badge-sql">SQLite3 + Telegram</span>
     </div>
     <div class="row">
@@ -62,12 +72,22 @@
     <div class="card">
       <div class="row">
         <input type="text" id="newTicketText" placeholder="Neues Ticket eingeben..." style="flex:1; min-width:220px;" />
+        <select id="newTicketArea" title="Bereich"></select>
         <select id="newTicketPrio">
           <option value="normal">Priorität: Normal</option>
           <option value="high">Priorität: Hoch</option>
           <option value="low">Priorität: Niedrig</option>
         </select>
         <button type="button" class="btn-ts btn-green" id="btnAddTicket">Ticket anlegen</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>Ticketbereiche</strong>
+      <div id="areaManager" class="row" style="margin-top:8px;"></div>
+      <div class="row" style="margin-top:8px;">
+        <input type="text" id="newAreaName" placeholder="Neuen Bereich anlegen..." />
+        <button type="button" class="btn-ts btn-green btn-xs" id="btnAddArea">Bereich hinzufügen</button>
       </div>
     </div>
 
@@ -79,10 +99,13 @@
               <option value="active">Offen &amp; In Arbeit</option>
               <option value="all">Alle Tickets</option>
               <option value="open">Nur Offen</option>
+              <option value="to_complete">Zu vervollständigen</option>
               <option value="in_progress">Nur In Arbeit</option>
               <option value="done">Nur Erledigt</option>
             </select>
           </label>
+          <label>Bereich: <select id="areaFilter"><option value="">Alle Bereiche</option></select></label>
+          <input type="text" id="ticketSearch" placeholder="Tickets suchen..." />
           <label>Standard-Priorität (Adapter):
             <select id="defaultPriority" class="value">
               <option value="normal">Normal</option>
@@ -98,6 +121,8 @@
           <tr>
             <th>ID</th>
             <th>Titel</th>
+            <th>Bereich</th>
+            <th>Priorität</th>
             <th>Owner</th>
             <th>Fällig</th>
             <th>Status</th>
@@ -106,7 +131,7 @@
           </tr>
         </thead>
         <tbody id="ticketBody">
-          <tr><td colspan="7" style="text-align:center; color:#94a3b8; padding:16px;">Lade SQL-Tickets...</td></tr>
+          <tr><td colspan="9" style="text-align:center; color:#94a3b8; padding:16px;">Lade SQL-Tickets...</td></tr>
         </tbody>
       </table>
     </div>
@@ -120,6 +145,15 @@
       </div>
     </div>
     <div class="card">
+      <div class="row" style="margin-bottom:8px;">
+        <label>Ansicht:
+          <select id="shopFilter">
+            <option value="open">Offene Artikel</option>
+            <option value="done">Besorgte Artikel</option>
+            <option value="all">Alle Artikel</option>
+          </select>
+        </label>
+      </div>
       <table>
         <thead>
           <tr>
@@ -136,12 +170,56 @@
     </div>
   </div>
 
+  <div class="modal" id="ticketEditor" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
+      <div class="row" style="justify-content:space-between;">
+        <h2 id="editorTitle" style="margin:0;">Ticket bearbeiten</h2>
+        <button type="button" class="btn-ts btn-xs" id="btnCloseEditor">Schließen</button>
+      </div>
+      <div id="editorError" role="status" style="color:#fca5a5; margin-top:8px;"></div>
+      <input type="hidden" id="editTicketId" />
+      <div class="row" style="margin-top:12px;">
+        <label>Titel <input type="text" id="editTitle" /></label>
+        <label>Bereich <select id="editArea"></select></label>
+        <label>Priorität
+          <select id="editPriority">
+            <option value="low">Niedrig</option><option value="normal">Normal</option><option value="high">Hoch</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <label>Owner <input type="text" id="editOwner" /></label>
+        <label>Fällig am <input type="date" id="editDueDate" /></label>
+        <label>Status
+          <select id="editStatus">
+            <option value="open">Offen</option><option value="to_complete">Zu vervollständigen</option>
+            <option value="in_progress">In Arbeit</option><option value="done">Erledigt</option>
+          </select>
+        </label>
+      </div>
+      <label style="display:block; margin-top:10px;">Beschreibung<textarea id="editDescription"></textarea></label>
+      <h3>Teilerfolge / Ablaufplan</h3>
+      <div id="stepList"></div>
+      <div class="row" style="margin-top:8px;">
+        <input type="text" id="newStepTitle" placeholder="Nächsten Punkt hinzufügen..." style="flex:1;" />
+        <button type="button" class="btn-ts btn-green" id="btnAddStep">Punkt hinzufügen</button>
+      </div>
+      <h3>Verlauf</h3>
+      <div id="ticketHistory"></div>
+      <div class="row" style="justify-content:flex-end; margin-top:14px;">
+        <button type="button" class="btn-ts btn-green" id="btnSaveTicket">Änderungen speichern</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       const inst = 'ticketsystem.' + (typeof window.instance === 'number' ? window.instance : 0);
       let tickets = [];
       let shopping = [];
+      let areas = ['Smarthome', 'Webseite'];
       let onChangeCb = null;
+      let ticketsLoaded = false;
 
       function getSock() {
         if (typeof socket !== 'undefined' && socket) return socket;
@@ -155,7 +233,10 @@
 
       function sendAdapterMsg(cmd, payload, cb) {
         const sock = getSock();
-        if (!sock) return;
+        if (!sock) {
+          if (cb) cb({ error: 'Keine Verbindung zum ioBroker-Adapter.' });
+          return;
+        }
         sock.emit('sendTo', inst, cmd, payload, (res) => {
           if (cb) cb(res);
           setTimeout(loadAll, 250);
@@ -164,31 +245,39 @@
 
       function renderTickets() {
         const filter = document.getElementById('statusFilter').value;
+        const areaFilter = document.getElementById('areaFilter').value;
+        const search = document.getElementById('ticketSearch').value.trim().toLocaleLowerCase();
         document.getElementById('openCount').textContent = String(tickets.filter((t) => t.status !== 'done').length);
 
         const list = tickets.filter((t) => {
-          if (filter === 'active') return t.status !== 'done';
-          if (filter === 'all') return true;
-          return t.status === filter;
+          const matchesStatus = filter === 'active' ? t.status !== 'done' : filter === 'all' || t.status === filter;
+          const matchesArea = !areaFilter || (t.area || '') === areaFilter;
+          const haystack = `${t.title || ''} ${t.description || ''} ${t.owner || ''} ${t.area || ''}`.toLocaleLowerCase();
+          return matchesStatus && matchesArea && (!search || haystack.includes(search));
         });
 
         const tbody = document.getElementById('ticketBody');
         if (list.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#94a3b8; padding:16px;">Keine Tickets in dieser Ansicht.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#94a3b8; padding:16px;">Keine Tickets in dieser Ansicht.</td></tr>';
           return;
         }
 
-        const labelMap = { open: 'Offen', in_progress: 'In Arbeit', done: 'Erledigt' };
+        const labelMap = { open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' };
+        const priorityMap = { low: 'Niedrig', normal: 'Normal', high: 'Hoch' };
         tbody.innerHTML = list.map((t) => `
           <tr>
             <td style="white-space:nowrap; font-family:monospace;">${escapeHtml(t.ticket_code || t.id)}</td>
-            <td>${escapeHtml(t.title)}</td>
+            <td>${escapeHtml(t.title)}${t.steps && t.steps.length ? `<small style="display:block;color:#94a3b8;">${t.steps.filter((step) => Number(step.done) === 1).length}/${t.steps.length} Punkte erledigt</small>` : ''}</td>
+            <td>${escapeHtml(t.area || 'Nicht zugeordnet')}</td>
+            <td>${escapeHtml(priorityMap[t.priority] || t.priority || 'Normal')}</td>
             <td>${escapeHtml(t.owner || '-')}</td>
             <td style="white-space:nowrap;">${escapeHtml(t.due_date || '-')}</td>
             <td><span class="pill pill-${escapeHtml(t.status)}">${labelMap[t.status] || escapeHtml(t.status)}</span></td>
             <td>${escapeHtml(t.source || 'Rüdiger')}</td>
             <td style="white-space:nowrap;">
-              ${t.status === 'open' ? `<button class="btn-ts btn-orange btn-xs" data-tact="in_progress" data-id="${escapeHtml(t.id)}">Starten</button>` : ''}
+              <button class="btn-ts btn-xs" data-tact="edit" data-id="${escapeHtml(t.id)}">Bearbeiten</button>
+              ${t.status === 'open' ? `<button class="btn-ts btn-orange btn-xs" data-tact="to_complete" data-id="${escapeHtml(t.id)}">Vervollständigen</button>` : ''}
+              ${t.status === 'open' || t.status === 'to_complete' ? `<button class="btn-ts btn-orange btn-xs" data-tact="in_progress" data-id="${escapeHtml(t.id)}">Starten</button>` : ''}
               ${t.status !== 'done' ? `<button class="btn-ts btn-green btn-xs" data-tact="done" data-id="${escapeHtml(t.id)}">Erledigen</button>` : `<button class="btn-ts btn-xs" data-tact="open" data-id="${escapeHtml(t.id)}">Wieder öffnen</button>`}
               <button class="btn-ts btn-red btn-xs" data-tact="delete" data-id="${escapeHtml(t.id)}">Löschen</button>
             </td>
@@ -198,20 +287,22 @@
 
       function renderShopping() {
         document.getElementById('shopCount').textContent = String(shopping.filter((s) => Number(s.done) === 0).length);
+        const filter = document.getElementById('shopFilter').value;
+        const list = shopping.filter((item) => filter === 'all' || (filter === 'done' ? Number(item.done) === 1 : Number(item.done) === 0));
         const tbody = document.getElementById('shopBody');
-        if (shopping.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94a3b8; padding:16px;">Einkaufsliste ist leer.</td></tr>';
+        if (list.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#94a3b8; padding:16px;">${shopping.length ? 'Keine Artikel in dieser Ansicht.' : 'Einkaufsliste ist leer.'}</td></tr>`;
           return;
         }
-        tbody.innerHTML = shopping.map((s) => {
+        tbody.innerHTML = list.map((s) => {
           const isDone = Number(s.done) === 1;
           return `
             <tr>
-              <td><span class="pill ${isDone ? 'pill-done' : 'pill-open'}">${isDone ? '✓' : 'Offen'}</span></td>
+              <td><span class="pill ${isDone ? 'pill-done' : 'pill-open'}">${isDone ? 'Besorgt' : 'Offen'}</span></td>
               <td class="${isDone ? 'done-text' : ''}">${escapeHtml(s.item)}</td>
               <td>${escapeHtml(s.source || 'voice')}</td>
               <td style="white-space:nowrap;">
-                <button class="btn-ts ${isDone ? '' : 'btn-green'} btn-xs" data-sact="toggle" data-done="${isDone ? 0 : 1}" data-id="${escapeHtml(s.id)}">${isDone ? 'Offen' : 'Erledigt'}</button>
+                <button class="btn-ts ${isDone ? '' : 'btn-green'} btn-xs" data-sact="toggle" data-done="${isDone ? 0 : 1}" data-id="${escapeHtml(s.id)}">${isDone ? 'Wieder offen' : 'Besorgt'}</button>
                 <button class="btn-ts btn-red btn-xs" data-sact="delete" data-id="${escapeHtml(s.id)}">Löschen</button>
               </td>
             </tr>
@@ -219,18 +310,115 @@
         }).join('');
       }
 
+      function populateAreaSelect(select, selectedValue, includeAll) {
+        const values = [...areas];
+        if (!includeAll && selectedValue && !values.includes(selectedValue)) values.push(selectedValue);
+        select.innerHTML = includeAll ? '<option value="">Alle Bereiche</option>' : '<option value="">Nicht zugeordnet</option>';
+        values.forEach((area) => {
+          const option = document.createElement('option');
+          option.value = area;
+          option.textContent = area;
+          select.appendChild(option);
+        });
+        select.value = selectedValue || '';
+      }
+
+      function renderAreaControls() {
+        populateAreaSelect(document.getElementById('newTicketArea'), document.getElementById('newTicketArea').value, false);
+        populateAreaSelect(document.getElementById('areaFilter'), document.getElementById('areaFilter').value, true);
+        const manager = document.getElementById('areaManager');
+        manager.innerHTML = areas.map((area, index) => `
+          <div class="area-row">
+            <input type="text" value="${escapeHtml(area)}" data-area-index="${index}" aria-label="Bereich bearbeiten" />
+            <button type="button" class="btn-ts btn-xs" data-area-action="rename" data-area-index="${index}">Umbenennen</button>
+            <button type="button" class="btn-ts btn-red btn-xs" data-area-action="delete" data-area-index="${index}">Entfernen</button>
+          </div>
+        `).join('');
+      }
+
+      function markSettingsChanged() {
+        if (onChangeCb) onChangeCb();
+      }
+
+      function adapterMessageError(response) {
+        if (!response) return 'Keine Rückmeldung vom Adapter.';
+        if (response.error) return response.error;
+        return response.ok === true ? '' : 'Aktion konnte nicht bestätigt werden.';
+      }
+
+      function openTicketEditor(id) {
+        const ticket = tickets.find((item) => Number(item.id) === Number(id));
+        if (!ticket) return;
+        document.getElementById('editTicketId').value = ticket.id;
+        document.getElementById('editTitle').value = ticket.title || '';
+        populateAreaSelect(document.getElementById('editArea'), ticket.area || '', false);
+        document.getElementById('editPriority').value = ticket.priority || 'normal';
+        document.getElementById('editOwner').value = ticket.owner || '';
+        document.getElementById('editDueDate').value = ticket.due_date || '';
+        document.getElementById('editStatus').value = ticket.status || 'open';
+        document.getElementById('editDescription').value = ticket.description || '';
+        document.getElementById('editorError').textContent = '';
+        renderTicketSteps(ticket);
+        renderTicketHistory(ticket);
+        document.getElementById('ticketEditor').hidden = false;
+      }
+
+      function renderTicketSteps(ticket) {
+        const list = document.getElementById('stepList');
+        if (!ticket.steps || ticket.steps.length === 0) {
+          list.innerHTML = '<div style="color:#94a3b8;">Noch keine Teilerfolge oder Planungspunkte.</div>';
+          return;
+        }
+        list.innerHTML = ticket.steps.map((step) => `
+          <div class="step-row">
+            <input type="checkbox" data-step-action="toggle" data-step-id="${escapeHtml(step.id)}" ${Number(step.done) === 1 ? 'checked' : ''} />
+            <label class="${Number(step.done) === 1 ? 'done-text' : ''}">${escapeHtml(step.title)}</label>
+            <button type="button" class="btn-ts btn-red btn-xs" data-step-action="delete" data-step-id="${escapeHtml(step.id)}">Entfernen</button>
+          </div>
+        `).join('');
+      }
+
+      function renderTicketHistory(ticket) {
+        const history = ticket.history || [];
+        document.getElementById('ticketHistory').innerHTML = history.length
+          ? history.map((entry) => `<div class="history-row"><strong>${escapeHtml(entry.event)}</strong> – ${escapeHtml(entry.details || '')}<small style="display:block;color:#94a3b8;">${escapeHtml(entry.created_at || '')}</small></div>`).join('')
+          : '<div style="color:#94a3b8;">Noch keine Verlaufseinträge.</div>';
+      }
+
       function loadAll() {
         const sock = getSock();
         if (!sock) return;
         sock.emit('getState', `${inst}.tickets_json`, (err, st) => {
           if (!err && st && st.val) {
-            try { tickets = JSON.parse(st.val) || []; } catch { tickets = []; }
+            try {
+              const parsed = JSON.parse(st.val);
+              tickets = Array.isArray(parsed) ? parsed : [];
+              ticketsLoaded = Array.isArray(parsed);
+            } catch {
+              tickets = [];
+              ticketsLoaded = false;
+            }
           }
+          renderAreaControls();
           renderTickets();
+          const editor = document.getElementById('ticketEditor');
+          if (!editor.hidden) {
+            const editedTicket = tickets.find((ticket) => Number(ticket.id) === Number(document.getElementById('editTicketId').value));
+            if (editedTicket) {
+              renderTicketSteps(editedTicket);
+              renderTicketHistory(editedTicket);
+              if (editedTicket.status === 'to_complete' && document.getElementById('editStatus').value === 'done') {
+                document.getElementById('editStatus').value = 'to_complete';
+              }
+            }
+          }
         });
         sock.emit('getState', `${inst}.shopping_json`, (err, st) => {
           if (!err && st && st.val) {
-            try { shopping = JSON.parse(st.val) || []; } catch { shopping = []; }
+            try {
+              const parsed = JSON.parse(st.val);
+              shopping = Array.isArray(parsed) ? parsed : [];
+            } catch { shopping = []; }
           }
           renderShopping();
         });
@@ -252,7 +440,7 @@
         const prio = document.getElementById('newTicketPrio').value;
         const sock = getSock();
         if (sock) {
-          sock.emit('setState', `${inst}.create`, { val: JSON.stringify({ text, priority: prio, source: 'Admin' }), ack: false });
+          sock.emit('setState', `${inst}.create`, { val: JSON.stringify({ text, priority: prio, area: document.getElementById('newTicketArea').value, source: 'Admin' }), ack: false });
         }
         inp.value = '';
         setTimeout(loadAll, 450);
@@ -275,8 +463,123 @@
         if (!btn) return;
         const act = btn.getAttribute('data-tact');
         const id = Number(btn.getAttribute('data-id'));
-        if (act === 'delete') sendAdapterMsg('deleteTicket', { id });
+        if (act === 'edit') openTicketEditor(id);
+        else if (act === 'delete') {
+          if (window.confirm('Ticket und alle zugehörigen Teilerfolge löschen?')) sendAdapterMsg('deleteTicket', { id });
+        }
         else sendAdapterMsg('updateTicketStatus', { id, status: act });
+      });
+
+      document.getElementById('btnAddArea').addEventListener('click', () => {
+        const input = document.getElementById('newAreaName');
+        const area = input.value.trim();
+        if (!area) return;
+        if (areas.some((item) => item.toLocaleLowerCase() === area.toLocaleLowerCase())) {
+          window.alert('Dieser Bereich ist bereits vorhanden.');
+          return;
+        }
+        areas.push(area);
+        input.value = '';
+        renderAreaControls();
+        renderTickets();
+        markSettingsChanged();
+      });
+
+      document.getElementById('areaManager').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-area-action]');
+        if (!btn) return;
+        const index = Number(btn.getAttribute('data-area-index'));
+        const oldArea = areas[index];
+        if (btn.getAttribute('data-area-action') === 'delete') {
+          if (!ticketsLoaded) {
+            window.alert('Bitte warten, bis die Ticketliste geladen ist.');
+            return;
+          }
+          if (tickets.some((ticket) => (ticket.area || '') === oldArea)) {
+            window.alert('Dieser Bereich wird noch von Tickets verwendet. Bitte ordne diese Tickets zuerst einem anderen Bereich zu.');
+            return;
+          }
+          areas.splice(index, 1);
+          renderAreaControls();
+          markSettingsChanged();
+          return;
+        }
+        const input = document.querySelector(`input[data-area-index="${index}"]`);
+        const newArea = input.value.trim();
+        if (!newArea) return;
+        if (newArea.toLocaleLowerCase() !== oldArea.toLocaleLowerCase() && areas.some((area) => area.toLocaleLowerCase() === newArea.toLocaleLowerCase())) {
+          window.alert('Dieser Bereich ist bereits vorhanden.');
+          return;
+        }
+        if (newArea === oldArea) return;
+        sendAdapterMsg('renameTicketArea', { oldArea, newArea }, (res) => {
+          const error = adapterMessageError(res);
+          if (error) {
+            window.alert(`Bereich konnte nicht umbenannt werden: ${error}`);
+            return;
+          }
+          areas[index] = newArea;
+          renderAreaControls();
+          renderTickets();
+          markSettingsChanged();
+        });
+      });
+
+      document.getElementById('btnSaveTicket').addEventListener('click', () => {
+        const id = Number(document.getElementById('editTicketId').value);
+        const payload = {
+          id,
+          title: document.getElementById('editTitle').value.trim(),
+          area: document.getElementById('editArea').value,
+          priority: document.getElementById('editPriority').value,
+          owner: document.getElementById('editOwner').value.trim(),
+          due_date: document.getElementById('editDueDate').value,
+          status: document.getElementById('editStatus').value,
+          description: document.getElementById('editDescription').value.trim()
+        };
+        if (!payload.title) {
+          document.getElementById('editorError').textContent = 'Der Titel darf nicht leer sein.';
+          return;
+        }
+        sendAdapterMsg('updateTicket', payload, (res) => {
+          const error = adapterMessageError(res);
+          if (error) {
+            document.getElementById('editorError').textContent = error;
+            return;
+          }
+          document.getElementById('ticketEditor').hidden = true;
+        });
+      });
+
+      document.getElementById('btnAddStep').addEventListener('click', () => {
+        const input = document.getElementById('newStepTitle');
+        const title = input.value.trim();
+        if (!title) return;
+        sendAdapterMsg('addTicketStep', { id: Number(document.getElementById('editTicketId').value), title }, (res) => {
+          const error = adapterMessageError(res);
+          if (error) {
+            document.getElementById('editorError').textContent = error;
+            return;
+          }
+          input.value = '';
+          const ticket = tickets.find((item) => Number(item.id) === Number(document.getElementById('editTicketId').value));
+          if (ticket) renderTicketSteps(ticket);
+        });
+      });
+
+      document.getElementById('stepList').addEventListener('change', (e) => {
+        const checkbox = e.target.closest('input[data-step-action="toggle"]');
+        if (checkbox) sendAdapterMsg('toggleTicketStep', { stepId: Number(checkbox.dataset.stepId), done: checkbox.checked });
+      });
+      document.getElementById('stepList').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-step-action="delete"]');
+        if (btn && window.confirm('Diesen Teilerfolg entfernen?')) {
+          sendAdapterMsg('deleteTicketStep', { stepId: Number(btn.dataset.stepId) });
+        }
+      });
+
+      document.getElementById('btnCloseEditor').addEventListener('click', () => {
+        document.getElementById('ticketEditor').hidden = true;
       });
 
       document.getElementById('shopBody').addEventListener('click', (e) => {
@@ -289,22 +592,39 @@
       });
 
       document.getElementById('statusFilter').addEventListener('change', renderTickets);
+      document.getElementById('areaFilter').addEventListener('change', renderTickets);
+      document.getElementById('ticketSearch').addEventListener('input', renderTickets);
+      document.getElementById('shopFilter').addEventListener('change', () => {
+        try { localStorage.setItem('ticketsystem.shoppingFilter', document.getElementById('shopFilter').value); } catch (e) {}
+        renderShopping();
+      });
       document.getElementById('btnReloadAll').addEventListener('click', () => sendAdapterMsg('refresh', {}));
 
       window.load = function (settings, onChange) {
         onChangeCb = onChange;
+        if (settings && Array.isArray(settings.areas)) {
+          areas = settings.areas.map((area) => String(area).trim()).filter(Boolean);
+        }
         if (settings && settings.defaultPriority) {
           document.getElementById('defaultPriority').value = settings.defaultPriority;
         }
         document.getElementById('defaultPriority').addEventListener('change', () => {
           if (onChangeCb) onChangeCb();
         });
+        try {
+          const savedFilter = localStorage.getItem('ticketsystem.shoppingFilter');
+          if (savedFilter && ['open', 'done', 'all'].includes(savedFilter)) document.getElementById('shopFilter').value = savedFilter;
+        } catch (e) {}
+        renderAreaControls();
         loadAll();
         if (onChange) onChange(false);
       };
 
       window.save = function (callback) {
-        callback({ defaultPriority: document.getElementById('defaultPriority').value });
+        callback({
+          defaultPriority: document.getElementById('defaultPriority').value,
+          areas: areas.map((area) => area.trim()).filter(Boolean)
+        });
       };
 
       setTimeout(loadAll, 300);

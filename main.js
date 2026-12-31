@@ -13,6 +13,7 @@ class Ticketsystem extends utils.Adapter {
         this.webUrl = 'http://192.168.1.246:8081/adapter/ticketsystem/edit.html';
         this.pendingDateInput = {}; // merkt sich pro User, für welches Ticket ein Freitext-Datum erwartet wird
         this.overdueTimer = null;
+        this.ticketStatuses = ['open', 'to_complete', 'in_progress', 'done'];
 
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
@@ -21,7 +22,7 @@ class Ticketsystem extends utils.Adapter {
     }
 
     async onReady() {
-        this.log.info('Ticketsystem v0.2.2 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
+        this.log.info('Ticketsystem v0.3.0 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
 
         await this.ensureObjects();
         await this.initDatabase();
@@ -42,6 +43,7 @@ class Ticketsystem extends utils.Adapter {
             { id: 'update_ticket', name: 'Ticket per REST-API/JSON aktualisieren', type: 'string', role: 'json', read: true, write: true, def: '' },
             { id: 'shopping_add', name: 'Neuer Einkaufslisten-Eintrag', type: 'string', role: 'text', read: true, write: true, def: '' },
             { id: 'tickets_json', name: 'Alle Tickets aus SQL (JSON)', type: 'string', role: 'json', read: true, write: false, def: '[]' },
+            { id: 'areas_json', name: 'Verfügbare Ticketbereiche (JSON)', type: 'string', role: 'json', read: true, write: false, def: '["Smarthome","Webseite"]' },
             { id: 'shopping_json', name: 'Einkaufsliste aus SQL (JSON)', type: 'string', role: 'json', read: true, write: false, def: '[]' },
             { id: 'open_count', name: 'Anzahl offener Tickets', type: 'number', role: 'value', read: true, write: false, def: 0 },
             { id: 'shopping_count', name: 'Anzahl offener Einkaufs-Einträge', type: 'number', role: 'value', read: true, write: false, def: 0 },
@@ -81,6 +83,73 @@ class Ticketsystem extends utils.Adapter {
         return String(val ?? '').replace(/'/g, "''");
     }
 
+    ticketStatusLabel(status) {
+        return ({ open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' })[status] || status;
+    }
+
+    async updateTicketRecord(data) {
+        const id = Number(data.id);
+        if (!Number.isInteger(id) || id <= 0) throw new Error('Ungültige Ticket-ID.');
+
+        const rows = await this.querySql(`SELECT id, status FROM ts_tickets WHERE id=${id}`);
+        if (!rows.length) throw new Error(`Ticket ${id} wurde nicht gefunden.`);
+
+        const now = new Date().toISOString();
+        const sets = [`updated_at='${now}'`];
+        let requestedStatus = data.status;
+        if (data.status !== undefined) {
+            if (!this.ticketStatuses.includes(data.status)) throw new Error('Ungültiger Ticketstatus.');
+        }
+        for (const field of ['title', 'owner', 'due_date', 'priority', 'area', 'description']) {
+            if (data[field] !== undefined) sets.push(`${field}='${this.esc(data[field])}'`);
+        }
+
+        const addedSteps = [];
+        const removedSteps = [];
+        if (Array.isArray(data.steps)) {
+            const existing = await this.querySql(`SELECT id, title, done FROM ts_ticket_steps WHERE ticket_id=${id}`);
+            const existingSteps = new Map(existing.map((step) => [Number(step.id), step]));
+            for (const step of data.steps) {
+                const stepId = Number(step.id);
+                if (Number.isInteger(stepId) && existingSteps.has(stepId) && step.deleted) {
+                    removedSteps.push(existingSteps.get(stepId).title);
+                    await this.querySql(`DELETE FROM ts_ticket_steps WHERE id=${stepId} AND ticket_id=${id}`);
+                    continue;
+                }
+                const title = String(step.title || '').trim();
+                if (!title) continue;
+                if (Number.isInteger(stepId) && existingSteps.has(stepId)) {
+                    const oldDone = Number(existingSteps.get(stepId).done) === 1;
+                    const newDone = Boolean(step.done);
+                    await this.querySql(
+                        `UPDATE ts_ticket_steps SET title='${this.esc(title)}', done=${newDone ? 1 : 0}, completed_at=${newDone ? (oldDone ? 'completed_at' : `'${now}'`) : 'NULL'} WHERE id=${stepId} AND ticket_id=${id}`
+                    );
+                } else {
+                    await this.querySql(
+                        `INSERT INTO ts_ticket_steps (ticket_id, title, done, created_at) VALUES (${id}, '${this.esc(title)}', 0, '${now}')`
+                    );
+                    addedSteps.push(title);
+                }
+            }
+        }
+
+        if (addedSteps.length && rows[0].status === 'done') requestedStatus = 'to_complete';
+        if (requestedStatus !== undefined) sets.push(`status='${this.esc(requestedStatus)}'`);
+        await this.querySql(`UPDATE ts_tickets SET ${sets.join(', ')} WHERE id=${id}`);
+
+        if (requestedStatus !== undefined && requestedStatus !== rows[0].status) {
+            await this.recordTicketHistory(id, 'Status geändert', `${this.ticketStatusLabel(rows[0].status)} → ${this.ticketStatusLabel(requestedStatus)}`);
+        }
+        for (const title of addedSteps) await this.recordTicketHistory(id, 'Punkt hinzugefügt', title);
+        for (const title of removedSteps) await this.recordTicketHistory(id, 'Punkt entfernt', title);
+    }
+
+    async recordTicketHistory(ticketId, event, details) {
+        await this.querySql(
+            `INSERT INTO ts_ticket_history (ticket_id, event, details, created_at) VALUES (${Number(ticketId)}, '${this.esc(event)}', '${this.esc(details)}', '${new Date().toISOString()}')`
+        );
+    }
+
     async initDatabase() {
         try {
             await this.querySql(`
@@ -93,12 +162,18 @@ class Ticketsystem extends utils.Adapter {
                     source TEXT DEFAULT 'Rüdiger',
                     owner TEXT DEFAULT '',
                     due_date TEXT DEFAULT '',
+                    area TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
                     created_at TEXT,
                     updated_at TEXT
                 )
             `);
-            try { await this.querySql("ALTER TABLE ts_tickets ADD COLUMN owner TEXT DEFAULT ''"); } catch (e) {}
-            try { await this.querySql("ALTER TABLE ts_tickets ADD COLUMN due_date TEXT DEFAULT ''"); } catch (e) {}
+            const columns = await this.querySql('PRAGMA table_info(ts_tickets)');
+            const columnNames = columns.map((column) => column.name);
+            if (!columnNames.includes('owner')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN owner TEXT DEFAULT ''");
+            if (!columnNames.includes('due_date')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN due_date TEXT DEFAULT ''");
+            if (!columnNames.includes('area')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN area TEXT DEFAULT ''");
+            if (!columnNames.includes('description')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN description TEXT DEFAULT ''");
 
             await this.querySql(`
                 CREATE TABLE IF NOT EXISTS ts_shopping (
@@ -109,7 +184,26 @@ class Ticketsystem extends utils.Adapter {
                     created_at TEXT
                 )
             `);
-            this.log.info('SQLite3-Tabellen ts_tickets & ts_shopping sind bereit.');
+            await this.querySql(`
+                CREATE TABLE IF NOT EXISTS ts_ticket_steps (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    done INTEGER DEFAULT 0,
+                    created_at TEXT,
+                    completed_at TEXT
+                )
+            `);
+            await this.querySql(`
+                CREATE TABLE IF NOT EXISTS ts_ticket_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id INTEGER NOT NULL,
+                    event TEXT NOT NULL,
+                    details TEXT DEFAULT '',
+                    created_at TEXT
+                )
+            `);
+            this.log.info('SQLite3-Tabellen für Tickets, Teilerfolge, Verlauf und Einkaufsliste sind bereit.');
         } catch (e) {
             this.log.error('SQL-Initialisierung fehlgeschlagen: ' + e.message);
         }
@@ -157,13 +251,7 @@ class Ticketsystem extends utils.Adapter {
             try {
                 const u = JSON.parse(state.val);
                 if (u && u.id) {
-                    const now = new Date().toISOString();
-                    const sets = [`updated_at='${now}'`];
-                    if (u.status !== undefined) sets.push(`status='${this.esc(u.status)}'`);
-                    if (u.owner !== undefined) sets.push(`owner='${this.esc(u.owner)}'`);
-                    if (u.due_date !== undefined) sets.push(`due_date='${this.esc(u.due_date)}'`);
-                    if (u.priority !== undefined) sets.push(`priority='${this.esc(u.priority)}'`);
-                    await this.querySql(`UPDATE ts_tickets SET ${sets.join(', ')} WHERE id=${Number(u.id)}`);
+                    await this.updateTicketRecord(u);
                     await this.refreshAllStates();
                     await this.writeCentralLog(`Ticket #${u.id} per API aktualisiert (Owner: ${u.owner || '-'}, Fällig: ${u.due_date || '-'})`, 'sys');
                 }
@@ -186,6 +274,7 @@ class Ticketsystem extends utils.Adapter {
         let source = 'Rüdiger';
         let owner = '';
         let dueDate = '';
+        let area = '';
         let priority = this.config.defaultPriority || 'normal';
 
         try {
@@ -195,6 +284,7 @@ class Ticketsystem extends utils.Adapter {
             source = rawSource.toLowerCase() === 'smartwatch' ? 'Rüdiger' : rawSource;
             owner = String(parsed.owner || '').trim();
             dueDate = String(parsed.due_date || '').trim();
+            area = String(parsed.area || '').trim();
             priority = parsed.priority || priority;
         } catch (e) {
             title = String(rawVal).trim();
@@ -209,8 +299,8 @@ class Ticketsystem extends utils.Adapter {
             const code = 'T-' + String(nextId).padStart(4, '0');
 
             await this.querySql(`
-                INSERT INTO ts_tickets (ticket_code, title, status, priority, source, owner, due_date, created_at, updated_at)
-                VALUES ('${this.esc(code)}', '${this.esc(title)}', 'open', '${this.esc(priority)}', '${this.esc(source)}', '${this.esc(owner)}', '${this.esc(dueDate)}', '${now}', '${now}')
+                INSERT INTO ts_tickets (ticket_code, title, status, priority, source, owner, due_date, area, created_at, updated_at)
+                VALUES ('${this.esc(code)}', '${this.esc(title)}', 'open', '${this.esc(priority)}', '${this.esc(source)}', '${this.esc(owner)}', '${this.esc(dueDate)}', '${this.esc(area)}', '${now}', '${now}')
             `);
 
             await this.setStateAsync('last_ticket', `${code}: ${title}`, true);
@@ -220,6 +310,7 @@ class Ticketsystem extends utils.Adapter {
 
             const inserted = await this.querySql(`SELECT * FROM ts_tickets WHERE ticket_code='${this.esc(code)}' ORDER BY id DESC LIMIT 1`);
             if (inserted && inserted[0]) {
+                await this.recordTicketHistory(inserted[0].id, 'Ticket erstellt', title);
                 this.sendTicketCard(inserted[0], '🆕 Neues Ticket');
             }
         } catch (e) {
@@ -231,14 +322,18 @@ class Ticketsystem extends utils.Adapter {
     sendTicketCard(t, prefix = '🎫') {
         const owner = t.owner || 'nicht zugeordnet';
         const due = t.due_date || 'kein Datum';
-        const statusMap = { open: 'Offen', in_progress: 'In Arbeit', done: 'Erledigt' };
+        const statusMap = { open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' };
         const statusTxt = statusMap[t.status] || t.status;
+        const htmlEscape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[char]);
 
         const text =
-            `${prefix} <b>${t.ticket_code || 'T-' + t.id}</b> – ${t.title}\n` +
-            `👤 Owner: <b>${owner}</b>\n` +
-            `📅 Fällig: <b>${due}</b>\n` +
-            `📌 Status: <b>${statusTxt}</b> | Quelle: ${t.source || '-'}\n` +
+            `${prefix} <b>${htmlEscape(t.ticket_code || 'T-' + t.id)}</b> – ${htmlEscape(t.title)}\n` +
+            `📂 Bereich: <b>${htmlEscape(t.area || 'Nicht zugeordnet')}</b>\n` +
+            `👤 Owner: <b>${htmlEscape(owner)}</b>\n` +
+            `📅 Fällig: <b>${htmlEscape(due)}</b>\n` +
+            `📌 Status: <b>${htmlEscape(statusTxt)}</b> | Quelle: ${htmlEscape(t.source || '-')}\n` +
             `🌐 <a href="${this.webUrl}">Im Browser öffnen &amp; bearbeiten</a>`;
 
         this.sendTo(this.telegramInstance, 'send', {
@@ -260,6 +355,7 @@ class Ticketsystem extends utils.Adapter {
                     ],
                     [
                         { text: '🟡 In Arbeit', callback_data: `tks|${t.id}|in_progress` },
+                        { text: '📝 Vervollständigen', callback_data: `tks|${t.id}|to_complete` },
                         { text: '✅ Erledigt',  callback_data: `tks|${t.id}|done` },
                         { text: '🔴 Offen',     callback_data: `tks|${t.id}|open` }
                     ]
@@ -348,11 +444,15 @@ class Ticketsystem extends utils.Adapter {
         }
 
         // Status setzen
-        const mStatus = cmd.match(/^tks\|(\d+)\|(open|in_progress|done)$/);
+        const mStatus = cmd.match(/^tks\|(\d+)\|(open|to_complete|in_progress|done)$/);
         if (mStatus) {
             const ticketId = Number(mStatus[1]);
             const status = mStatus[2];
+            const previous = await this.querySql(`SELECT status FROM ts_tickets WHERE id=${ticketId}`);
             await this.querySql(`UPDATE ts_tickets SET status='${status}', updated_at='${new Date().toISOString()}' WHERE id=${ticketId}`);
+            if (previous[0] && previous[0].status !== status) {
+                await this.recordTicketHistory(ticketId, 'Status geändert', `${this.ticketStatusLabel(previous[0].status)} → ${this.ticketStatusLabel(status)}`);
+            }
             await this.refreshAllStates();
             const rows = await this.querySql(`SELECT * FROM ts_tickets WHERE id=${ticketId}`);
             if (rows[0]) this.sendTicketCard(rows[0], '📌 Status aktualisiert:');
@@ -409,8 +509,28 @@ class Ticketsystem extends utils.Adapter {
         try {
             const tickets = await this.querySql('SELECT * FROM ts_tickets ORDER BY id DESC');
             const shopping = await this.querySql('SELECT * FROM ts_shopping ORDER BY done ASC, id DESC');
+            const steps = await this.querySql('SELECT * FROM ts_ticket_steps ORDER BY id ASC');
+            const history = await this.querySql('SELECT * FROM ts_ticket_history ORDER BY id DESC');
+            const stepsByTicket = new Map();
+            const historyByTicket = new Map();
+            for (const step of steps) {
+                const ticketSteps = stepsByTicket.get(Number(step.ticket_id)) || [];
+                ticketSteps.push(step);
+                stepsByTicket.set(Number(step.ticket_id), ticketSteps);
+            }
+            for (const event of history) {
+                const ticketHistory = historyByTicket.get(Number(event.ticket_id)) || [];
+                ticketHistory.push(event);
+                historyByTicket.set(Number(event.ticket_id), ticketHistory);
+            }
+            for (const ticket of tickets) {
+                ticket.steps = stepsByTicket.get(Number(ticket.id)) || [];
+                ticket.history = historyByTicket.get(Number(ticket.id)) || [];
+            }
 
             await this.setStateAsync('tickets_json', JSON.stringify(tickets), true);
+            const areas = Array.isArray(this.config.areas) ? this.config.areas.filter((area) => typeof area === 'string') : ['Smarthome', 'Webseite'];
+            await this.setStateAsync('areas_json', JSON.stringify(areas), true);
             await this.setStateAsync('shopping_json', JSON.stringify(shopping), true);
             await this.setStateAsync('open_count', tickets.filter((t) => t.status !== 'done').length, true);
             await this.setStateAsync('shopping_count', shopping.filter((s) => Number(s.done) === 0).length, true);
@@ -425,12 +545,75 @@ class Ticketsystem extends utils.Adapter {
 
         try {
             if (obj.command === 'updateTicketStatus') {
+                if (!this.ticketStatuses.includes(msg.status)) throw new Error('Ungültiger Ticketstatus.');
+                const id = Number(msg.id);
+                if (!Number.isInteger(id) || id <= 0) throw new Error('Ungültige Ticket-ID.');
+                const previous = await this.querySql(`SELECT status FROM ts_tickets WHERE id=${id}`);
+                if (!previous.length) throw new Error(`Ticket ${id} wurde nicht gefunden.`);
                 const now = new Date().toISOString();
-                await this.querySql(`UPDATE ts_tickets SET status='${this.esc(msg.status)}', updated_at='${now}' WHERE id=${Number(msg.id)}`);
+                await this.querySql(`UPDATE ts_tickets SET status='${this.esc(msg.status)}', updated_at='${now}' WHERE id=${id}`);
+                if (previous[0].status !== msg.status) {
+                    await this.recordTicketHistory(id, 'Status geändert', `${this.ticketStatusLabel(previous[0].status)} → ${this.ticketStatusLabel(msg.status)}`);
+                }
+                await this.refreshAllStates();
+                if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
+            } else if (obj.command === 'updateTicket') {
+                await this.updateTicketRecord(msg);
+                await this.refreshAllStates();
+                if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
+            } else if (obj.command === 'addTicketStep') {
+                const id = Number(msg.id);
+                const title = String(msg.title || '').trim();
+                if (!Number.isInteger(id) || id <= 0 || !title) throw new Error('Ticket und Teilerfolg müssen angegeben werden.');
+                const ticket = await this.querySql(`SELECT status FROM ts_tickets WHERE id=${id}`);
+                if (!ticket.length) throw new Error(`Ticket ${id} wurde nicht gefunden.`);
+                await this.querySql(
+                    `INSERT INTO ts_ticket_steps (ticket_id, title, done, created_at) VALUES (${id}, '${this.esc(title)}', 0, '${new Date().toISOString()}')`
+                );
+                if (ticket[0].status === 'done') {
+                    await this.querySql(`UPDATE ts_tickets SET status='to_complete', updated_at='${new Date().toISOString()}' WHERE id=${id}`);
+                    await this.recordTicketHistory(id, 'Status geändert', 'Erledigt → Zu vervollständigen');
+                }
+                await this.recordTicketHistory(id, 'Punkt hinzugefügt', title);
+                await this.refreshAllStates();
+                if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
+            } else if (obj.command === 'toggleTicketStep') {
+                const stepId = Number(msg.stepId);
+                if (!Number.isInteger(stepId) || stepId <= 0) throw new Error('Ungültige Teilerfolg-ID.');
+                const done = msg.done ? 1 : 0;
+                const existing = await this.querySql(`SELECT ticket_id, title, done FROM ts_ticket_steps WHERE id=${stepId}`);
+                if (!existing.length) throw new Error(`Teilerfolg ${stepId} wurde nicht gefunden.`);
+                await this.querySql(
+                    `UPDATE ts_ticket_steps SET done=${done}, completed_at=${done ? `'${new Date().toISOString()}'` : 'NULL'} WHERE id=${stepId}`
+                );
+                if (Number(existing[0].done) !== done) {
+                    await this.recordTicketHistory(existing[0].ticket_id, done ? 'Punkt erledigt' : 'Punkt wieder geöffnet', existing[0].title);
+                }
+                await this.refreshAllStates();
+                if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
+            } else if (obj.command === 'deleteTicketStep') {
+                const stepId = Number(msg.stepId);
+                if (!Number.isInteger(stepId) || stepId <= 0) throw new Error('Ungültige Teilerfolg-ID.');
+                const existing = await this.querySql(`SELECT ticket_id, title FROM ts_ticket_steps WHERE id=${stepId}`);
+                if (!existing.length) throw new Error(`Teilerfolg ${stepId} wurde nicht gefunden.`);
+                await this.querySql(`DELETE FROM ts_ticket_steps WHERE id=${stepId}`);
+                await this.recordTicketHistory(existing[0].ticket_id, 'Punkt entfernt', existing[0].title);
+                await this.refreshAllStates();
+                if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
+            } else if (obj.command === 'renameTicketArea') {
+                const oldArea = String(msg.oldArea || '').trim();
+                const newArea = String(msg.newArea || '').trim();
+                if (!oldArea || !newArea) throw new Error('Alter und neuer Bereich müssen angegeben werden.');
+                await this.querySql(
+                    `UPDATE ts_tickets SET area='${this.esc(newArea)}', updated_at='${new Date().toISOString()}' WHERE area='${this.esc(oldArea)}'`
+                );
                 await this.refreshAllStates();
                 if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
             } else if (obj.command === 'deleteTicket') {
-                await this.querySql(`DELETE FROM ts_tickets WHERE id=${Number(msg.id)}`);
+                const id = Number(msg.id);
+                await this.querySql(`DELETE FROM ts_ticket_steps WHERE ticket_id=${id}`);
+                await this.querySql(`DELETE FROM ts_ticket_history WHERE ticket_id=${id}`);
+                await this.querySql(`DELETE FROM ts_tickets WHERE id=${id}`);
                 await this.refreshAllStates();
                 if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
             } else if (obj.command === 'toggleShopping') {
