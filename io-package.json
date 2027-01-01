@@ -1,8 +1,12 @@
 {
   "common": {
     "name": "ticketsystem",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "news": {
+      "0.4.0": {
+        "en": "Added a standalone LAN web editor with filtering, sorting, date selection, mobile ticket cards and reusable area and owner suggestions",
+        "de": "Eigenständigen Webeditor im Heimnetz mit Filtern, Sortierung, Datumsauswahl, mobilen Ticketkarten und wiederverwendbaren Bereichs- und Owner-Vorschlägen hinzugefügt"
+      },
       "0.3.0": {
         "en": "Added editable ticket areas, completion workflow, optional ticket plans and subtasks, plus a completed shopping view",
         "de": "Bearbeitbare Ticketbereiche, Vervollständigungsstatus, optionale Ablaufpläne und Teilerfolge sowie Ansicht besorgter Einkäufe hinzugefügt"
@@ -54,6 +58,8 @@
   },
   "native": {
     "defaultPriority": "normal",
+    "editorPort": 8094,
+    "editorHost": "",
     "areas": [
       "Smarthome",
       "Webseite"

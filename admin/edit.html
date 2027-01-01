@@ -3,164 +3,505 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tickets bearbeiten</title>
+  <title>Ticketsystem - Direkteditor</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #141820; color: #eef2f7; margin: 16px; }
-    .card { background: #1e2532; border: 1px solid #2d3748; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
-    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
-    input, select, button, textarea { background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 13px; }
-    input[type="text"], textarea { min-width: 220px; }
-    textarea { width: 100%; min-height: 70px; box-sizing: border-box; }
-    button { background: #2b7de9; border: none; font-weight: 600; cursor: pointer; }
-    button.save { background: #15803d; }
-    button.remove { background: #b91c1c; }
-    .step { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-    .step input[type="text"] { flex: 1; }
-    .error { color: #fca5a5; }
+    :root { color-scheme: dark; font-family: "Segoe UI", Arial, sans-serif; background: #141820; color: #eef2f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; }
+    h1 { margin: 0; font-size: 22px; }
+    h2 { margin: 0 0 14px; font-size: 19px; }
+    h3 { margin: 18px 0 8px; font-size: 15px; }
+    .header, .panel, .ticket-card, .dialog-card { background: #1e2532; border: 1px solid #2d3748; border-radius: 9px; }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; margin-bottom: 14px; }
+    .panel { padding: 14px; margin-bottom: 12px; }
+    .controls, .form-row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+    .controls label, .form-row label, .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #cbd5e1; }
+    input, select, textarea, button { font: inherit; color: #f8fafc; background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; }
+    input, select { min-height: 36px; }
+    input[type="date"] { min-width: 150px; }
+    input[type="search"] { min-width: 220px; }
+    textarea { width: 100%; min-height: 86px; resize: vertical; }
+    button { border: 0; background: #2b7de9; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    button:hover { filter: brightness(1.12); }
+    button.secondary { background: #475569; }
+    button.success { background: #15803d; }
+    button.danger { background: #b91c1c; }
+    button.small { padding: 6px 9px; font-size: 12px; }
+    .grow { flex: 1; min-width: 210px; }
+    .notice { min-height: 20px; color: #93c5fd; margin: 0 0 10px; }
+    .notice.error { color: #fca5a5; }
+    .count { color: #cbd5e1; white-space: nowrap; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid #2c3648; text-align: left; vertical-align: middle; }
+    th { background: #263042; color: #f1f5f9; font-size: 12px; }
+    td { font-size: 13px; }
+    .muted { color: #94a3b8; font-size: 12px; }
+    .pill { display: inline-block; padding: 3px 8px; border-radius: 999px; background: #1e3a8a; color: #bfdbfe; font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .pill.to_complete { background: #713f12; color: #fde68a; }
+    .pill.in_progress { background: #78350f; color: #fde047; }
+    .pill.done { background: #14532d; color: #86efac; }
+    .modal { position: fixed; inset: 0; z-index: 5; display: flex; justify-content: center; align-items: center; padding: 18px; background: #000b; }
+    .modal[hidden] { display: none; }
+    .dialog-card { width: min(840px, 100%); max-height: 92vh; overflow-y: auto; padding: 18px; }
+    .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .field { flex: 1; min-width: 180px; }
+    .step-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin: 7px 0; }
+    .step-row input[type="text"] { width: 100%; }
+    .history-row { padding: 7px 0; border-bottom: 1px solid #2c3648; }
+    .history-row small { display: block; color: #94a3b8; margin-top: 3px; }
+    .modal-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 16px; }
+    .mobile-ticket-list { display: none; }
+    .mobile-ticket-card { display: grid; gap: 9px; padding: 14px; background: #1e2532; border: 1px solid #334155; border-radius: 9px; cursor: pointer; }
+    .mobile-ticket-card:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+    .mobile-ticket-head, .mobile-ticket-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .mobile-ticket-title { font-size: 15px; font-weight: 650; line-height: 1.35; }
+    .mobile-ticket-meta { justify-content: flex-start; flex-wrap: wrap; color: #cbd5e1; font-size: 12px; }
+    .mobile-ticket-meta span { padding: 4px 7px; background: #0f172a; border-radius: 5px; }
+    .mobile-ticket-open { color: #93c5fd; font-size: 12px; font-weight: 600; }
+    @media (max-width: 700px) {
+      body { padding: 10px; }
+      body.editor-open { overflow: hidden; }
+      .header { position: sticky; top: 0; z-index: 2; align-items: center; padding: 11px 12px; }
+      .header h1 { font-size: 19px; }
+      .controls, .form-row { align-items: stretch; }
+      .controls > *, .form-row > * { flex: 1 1 100%; min-width: 0; }
+      .controls label, .form-row label { width: 100%; }
+      input, select, textarea { font-size: 16px; }
+      input[type="search"], .grow { min-width: 0; width: 100%; }
+      .table-wrap { display: none; }
+      .mobile-ticket-list { display: grid; gap: 9px; }
+      .modal { padding: 0; background: #141820; }
+      .dialog-card { width: 100%; height: 100vh; height: 100dvh; max-height: none; border: 0; border-radius: 0; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
+      .dialog-head { position: sticky; top: -12px; z-index: 2; margin: -12px -12px 10px; padding: 12px; background: #1e2532; border-bottom: 1px solid #334155; }
+      .dialog-head h2 { margin: 0; font-size: 17px; }
+      .dialog-head button { min-height: 42px; }
+      .field { min-width: 0; }
+      .step-row { grid-template-columns: 32px minmax(0, 1fr); gap: 8px; }
+      .step-row input[type="checkbox"] { width: 22px; height: 22px; }
+      .step-row button { grid-column: 2; justify-self: start; min-height: 40px; }
+      .modal-actions { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); flex-direction: column-reverse; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); background: #1e2532; }
+      .modal-actions button { min-height: 44px; }
+      .modal-actions button { width: 100%; }
+    }
   </style>
 </head>
 <body>
-  <h2>Tickets einordnen, vervollständigen und planen</h2>
-  <div id="list">Lade Tickets über REST-API...</div>
+  <header class="header">
+    <h1>Ticketsystem</h1>
+    <span class="count" id="ticketCount">Lade Tickets…</span>
+  </header>
+
+  <div id="notice" class="notice" role="status"></div>
+
+  <section class="panel" aria-label="Ticket anlegen">
+    <h2>Neues Ticket</h2>
+    <form id="createForm" class="form-row">
+      <label class="grow">Titel
+        <input type="text" name="title" placeholder="Was soll erledigt werden?" required />
+      </label>
+      <label>Bereich
+        <input type="text" name="area" list="areaOptions" placeholder="Bereich wählen oder neu eingeben" />
+      </label>
+      <label>Owner
+        <input type="text" name="owner" list="ownerOptions" placeholder="Name wählen oder neu eingeben" />
+      </label>
+      <label>Priorität
+        <select name="priority"><option value="normal">Normal</option><option value="high">Hoch</option><option value="low">Niedrig</option></select>
+      </label>
+      <button class="success" type="submit">Ticket anlegen</button>
+    </form>
+  </section>
+
+  <datalist id="areaOptions"></datalist>
+  <datalist id="ownerOptions"></datalist>
+
+  <section class="panel" aria-label="Tickets filtern und sortieren">
+    <div class="controls">
+      <label>Status
+        <select id="statusFilter">
+          <option value="active">Offen und in Arbeit</option>
+          <option value="all">Alle Tickets</option>
+          <option value="open">Offen</option>
+          <option value="to_complete">Zu vervollständigen</option>
+          <option value="in_progress">In Arbeit</option>
+          <option value="done">Erledigt</option>
+        </select>
+      </label>
+      <label>Bereich <select id="areaFilter"><option value="">Alle Bereiche</option></select></label>
+      <label>Owner <select id="ownerFilter"><option value="">Alle Namen</option></select></label>
+      <label>Sortieren nach
+        <select id="sortOrder">
+          <option value="due">Fälligkeit (bald zuerst)</option>
+          <option value="priority">Priorität (hoch zuerst)</option>
+          <option value="created">Neueste zuerst</option>
+          <option value="title">Titel (A–Z)</option>
+        </select>
+      </label>
+      <label class="grow">Suche
+        <input id="ticketSearch" type="search" placeholder="Titel, Beschreibung, Bereich oder Name" />
+      </label>
+      <button type="button" class="secondary" id="btnApplyFilters">Anwenden</button>
+      <button type="button" class="secondary" id="btnResetFilters">Zurücksetzen</button>
+      <button type="button" class="secondary" id="btnReload">Aktualisieren</button>
+    </div>
+  </section>
+
+  <section class="panel table-wrap">
+    <table>
+      <thead>
+        <tr><th>Ticket</th><th>Bereich</th><th>Fällig</th><th>Priorität</th><th>Owner</th><th>Status</th><th>Aktionen</th></tr>
+      </thead>
+      <tbody id="ticketRows"><tr><td colspan="7" class="muted">Lade Tickets…</td></tr></tbody>
+    </table>
+  </section>
+  <section class="mobile-ticket-list" id="mobileTicketList" aria-label="Aufgaben"></section>
+
+  <div class="modal" id="editorModal" hidden>
+    <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <div class="dialog-head">
+        <h2 id="dialogTitle">Ticket bearbeiten</h2>
+        <button type="button" class="secondary" id="btnClose">Schließen</button>
+      </div>
+      <div id="editError" class="notice" role="status"></div>
+      <input type="hidden" id="editId" />
+      <div class="form-row">
+        <label class="field">Titel <input id="editTitle" type="text" required /></label>
+        <label class="field">Bereich <input id="editArea" type="text" list="areaOptions" /></label>
+        <label class="field">Owner <input id="editOwner" type="text" list="ownerOptions" /></label>
+      </div>
+      <div class="form-row" style="margin-top:10px;">
+        <label class="field">Fällig am <input id="editDue" type="date" /></label>
+        <label class="field">Priorität
+          <select id="editPriority"><option value="normal">Normal</option><option value="high">Hoch</option><option value="low">Niedrig</option></select>
+        </label>
+        <label class="field">Status
+          <select id="editStatus">
+            <option value="open">Offen</option><option value="to_complete">Zu vervollständigen</option>
+            <option value="in_progress">In Arbeit</option><option value="done">Erledigt</option>
+          </select>
+        </label>
+      </div>
+      <label class="field" style="margin-top:12px;">Beschreibung <textarea id="editDescription"></textarea></label>
+      <h3>Teilerfolge / Ablaufplan (optional)</h3>
+      <div id="stepList"></div>
+      <div class="controls">
+        <input id="newStep" class="grow" type="text" placeholder="Teilerfolg oder Planungsschritt" />
+        <button type="button" id="btnAddStep">Punkt hinzufügen</button>
+      </div>
+      <h3>Verlauf</h3>
+      <div id="historyList"></div>
+      <div class="modal-actions">
+        <button type="button" class="danger" id="btnDeleteTicket">Ticket löschen</button>
+        <button type="button" class="success" id="btnSaveTicket">Änderungen speichern</button>
+      </div>
+    </section>
+  </div>
 
   <script>
-    const API_BASE = 'http://192.168.1.246:8093/v1/state';
-    const defaultAreas = ['Smarthome', 'Webseite'];
-    const statusOptions = [
-      ['open', 'Offen'],
-      ['to_complete', 'Zu vervollständigen'],
-      ['in_progress', 'In Arbeit'],
-      ['done', 'Erledigt']
-    ];
+    (() => {
+      if (window.location.pathname === '/adapter/ticketsystem/edit.html') {
+        window.location.replace(`${window.location.protocol}//${window.location.hostname}:8094/`);
+        return;
+      }
 
-    function escapeHtml(value) {
-      return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+      const statusLabels = { open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' };
+      const priorityLabels = { high: 'Hoch', normal: 'Normal', low: 'Niedrig' };
+      const priorityRank = { high: 0, normal: 1, low: 2 };
+      let tickets = [];
+      let areas = [];
+      let owners = [];
+      let editorHistoryState = false;
+
+      const byId = (id) => document.getElementById(id);
+      const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
       })[char]);
-    }
 
-    function stepRow(step) {
-      const stepId = step && step.id ? `data-step-id="${escapeHtml(step.id)}"` : '';
-      return `<div class="step" ${stepId}>
-        <input type="checkbox" data-step-done ${step && Number(step.done) === 1 ? 'checked' : ''} />
-        <input type="text" data-step-title value="${escapeHtml(step ? step.title : '')}" placeholder="Teilerfolg oder Planungsschritt" />
-        <button type="button" class="remove" data-step-remove>Punkt entfernen</button>
-      </div>`;
-    }
+      function notice(message, isError) {
+        const element = byId('notice');
+        element.textContent = message || '';
+        element.classList.toggle('error', Boolean(isError));
+      }
 
-    function makeTicketCard(ticket, areas) {
-      const status = statusOptions.map(([value, label]) =>
-        `<option value="${value}" ${ticket.status === value ? 'selected' : ''}>${label}</option>`
-      ).join('');
-      const priorities = [['low', 'Niedrig'], ['normal', 'Normal'], ['high', 'Hoch']]
-        .map(([value, label]) => `<option value="${value}" ${ticket.priority === value ? 'selected' : ''}>${label}</option>`)
-        .join('');
-      const ticketAreas = [...new Set([...areas, ticket.area].filter(Boolean))];
-      const areaOptions = `<option value="">Nicht zugeordnet</option>` + ticketAreas.map((area) =>
-        `<option value="${escapeHtml(area)}" ${ticket.area === area ? 'selected' : ''}>${escapeHtml(area)}</option>`
-      ).join('');
-      const steps = (ticket.steps || []).map(stepRow).join('');
-      const history = (ticket.history || []).map((entry) =>
-        `<div class="step"><strong>${escapeHtml(entry.event)}</strong> – ${escapeHtml(entry.details || '')} <small>${escapeHtml(entry.created_at || '')}</small></div>`
-      ).join('');
-      return `<div class="card" data-ticket-id="${escapeHtml(ticket.id)}">
-        <div><strong>${escapeHtml(ticket.ticket_code || ticket.id)}</strong></div>
-        <div class="row">
-          <label>Titel <input type="text" data-field="title" value="${escapeHtml(ticket.title)}" /></label>
-          <label>Bereich <select data-field="area">${areaOptions}</select></label>
-          <label>Priorität <select data-field="priority">${priorities}</select></label>
-          <label>Owner <input type="text" data-field="owner" value="${escapeHtml(ticket.owner || '')}" /></label>
-          <label>Fällig <input type="date" data-field="due_date" value="${escapeHtml(ticket.due_date || '')}" /></label>
-          <label>Status <select data-field="status">${status}</select></label>
-        </div>
-        <label style="display:block;margin-top:10px;">Beschreibung<textarea data-field="description">${escapeHtml(ticket.description || '')}</textarea></label>
-        <h3>Teilerfolge / Ablaufplan</h3>
-        <div data-steps>${steps || '<div class="empty-steps" style="color:#94a3b8">Noch keine Punkte. Die Planung ist optional.</div>'}</div>
-        <h3>Verlauf</h3>
-        <div>${history || '<div style="color:#94a3b8">Noch keine Verlaufseinträge.</div>'}</div>
-        <div class="row">
-          <button type="button" data-add-step>Punkt hinzufügen</button>
-          <button type="button" class="save" data-save>Speichern</button>
-        </div>
-        <div class="error" data-error role="status"></div>
-      </div>`;
-    }
+      async function api(url, options) {
+        const response = await fetch(url, {
+          ...options,
+          headers: { ...(options && options.headers), ...(options && options.body ? { 'Content-Type': 'application/json' } : {}) }
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Anfrage fehlgeschlagen (HTTP ${response.status}).`);
+        return result;
+      }
 
-    async function load() {
-      const box = document.getElementById('list');
-      try {
-        const [res, areaRes] = await Promise.all([
-          fetch(`${API_BASE}/ticketsystem.0.tickets_json`),
-          fetch(`${API_BASE}/ticketsystem.0.areas_json`)
-        ]);
-        if (!res.ok) throw new Error(`Ticketabruf fehlgeschlagen (HTTP ${res.status}).`);
-        if (!areaRes.ok) throw new Error(`Bereichsabruf fehlgeschlagen (HTTP ${areaRes.status}).`);
-        const data = await res.json();
-        const areaData = await areaRes.json();
-        const tickets = JSON.parse(data.val || '[]');
-        if (!tickets.length) {
-          box.innerHTML = '<div class="card">Keine Tickets vorhanden.</div>';
+      function updateOptions() {
+        byId('areaOptions').innerHTML = areas.map((area) => `<option value="${escapeHtml(area)}"></option>`).join('');
+        byId('ownerOptions').innerHTML = owners.map((owner) => `<option value="${escapeHtml(owner)}"></option>`).join('');
+        const oldArea = byId('areaFilter').value;
+        const oldOwner = byId('ownerFilter').value;
+        byId('areaFilter').innerHTML = '<option value="">Alle Bereiche</option>' + areas.map((area) =>
+          `<option value="${escapeHtml(area)}">${escapeHtml(area)}</option>`
+        ).join('');
+        byId('ownerFilter').innerHTML = '<option value="">Alle Namen</option>' + owners.map((owner) =>
+          `<option value="${escapeHtml(owner)}">${escapeHtml(owner)}</option>`
+        ).join('');
+        byId('areaFilter').value = areas.includes(oldArea) ? oldArea : '';
+        byId('ownerFilter').value = owners.includes(oldOwner) ? oldOwner : '';
+      }
+
+      function compareTickets(a, b, order) {
+        if (order === 'priority') return (priorityRank[a.priority] ?? 1) - (priorityRank[b.priority] ?? 1) || Number(b.id) - Number(a.id);
+        if (order === 'created') return String(b.created_at || '').localeCompare(String(a.created_at || '')) || Number(b.id) - Number(a.id);
+        if (order === 'title') return String(a.title || '').localeCompare(String(b.title || ''), 'de', { sensitivity: 'base' });
+        const aDue = String(a.due_date || '');
+        const bDue = String(b.due_date || '');
+        if (!aDue && bDue) return 1;
+        if (aDue && !bDue) return -1;
+        return aDue.localeCompare(bDue) || Number(b.id) - Number(a.id);
+      }
+
+      function visibleTickets() {
+        const status = byId('statusFilter').value;
+        const area = byId('areaFilter').value;
+        const owner = byId('ownerFilter').value;
+        const search = byId('ticketSearch').value.trim().toLocaleLowerCase();
+        return tickets.filter((ticket) => {
+          const matchesStatus = status === 'active' ? ticket.status !== 'done' : status === 'all' || ticket.status === status;
+          const matchesArea = !area || ticket.area === area;
+          const matchesOwner = !owner || ticket.owner === owner;
+          const content = `${ticket.title || ''} ${ticket.description || ''} ${ticket.area || ''} ${ticket.owner || ''}`.toLocaleLowerCase();
+          return matchesStatus && matchesArea && matchesOwner && (!search || content.includes(search));
+        }).sort((a, b) => compareTickets(a, b, byId('sortOrder').value));
+      }
+
+      function renderTickets() {
+        const list = visibleTickets();
+        byId('ticketCount').textContent = `${list.length} von ${tickets.length} Tickets`;
+        const rows = byId('ticketRows');
+        const mobileList = byId('mobileTicketList');
+        if (!list.length) {
+          rows.innerHTML = `<tr><td colspan="7" class="muted">${tickets.length ? 'Keine passenden Tickets. Filter anpassen oder zurücksetzen.' : 'Noch keine Tickets vorhanden.'}</td></tr>`;
+          mobileList.innerHTML = `<div class="panel muted">${tickets.length ? 'Keine passenden Tickets. Filter anpassen oder zurücksetzen.' : 'Noch keine Tickets vorhanden.'}</div>`;
           return;
         }
-        const configuredAreas = JSON.parse(areaData.val || JSON.stringify(defaultAreas));
-        const areas = [...new Set([...configuredAreas, ...tickets.map((ticket) => ticket.area).filter(Boolean)])];
-        box.innerHTML = tickets.map((ticket) => makeTicketCard(ticket, areas)).join('');
-      } catch (error) {
-        box.innerHTML = `<div class="card error">${escapeHtml(error.message)}</div>`;
+        const rowMarkup = (ticket) => {
+          const steps = ticket.steps || [];
+          const progress = steps.length ? `<small class="muted">${steps.filter((step) => Number(step.done) === 1).length}/${steps.length} Punkte erledigt</small>` : '';
+          return {
+            progress,
+            row: `<tr>
+            <td><strong>${escapeHtml(ticket.ticket_code || ticket.id)}</strong> ${escapeHtml(ticket.title)}<br>${progress}</td>
+            <td>${escapeHtml(ticket.area || 'Nicht zugeordnet')}</td>
+            <td>${escapeHtml(ticket.due_date || '–')}</td>
+            <td>${escapeHtml(priorityLabels[ticket.priority] || ticket.priority || 'Normal')}</td>
+            <td>${escapeHtml(ticket.owner || '–')}</td>
+            <td><span class="pill ${escapeHtml(ticket.status)}">${escapeHtml(statusLabels[ticket.status] || ticket.status)}</span></td>
+            <td><button class="small" type="button" data-action="edit" data-id="${escapeHtml(ticket.id)}">Bearbeiten</button></td>
+          </tr>`,
+            card: `<article class="mobile-ticket-card" tabindex="0" role="button" data-mobile-ticket="${escapeHtml(ticket.id)}" aria-label="Ticket ${escapeHtml(ticket.ticket_code || ticket.id)} bearbeiten">
+              <div class="mobile-ticket-head"><strong>${escapeHtml(ticket.ticket_code || ticket.id)}</strong><span class="pill ${escapeHtml(ticket.status)}">${escapeHtml(statusLabels[ticket.status] || ticket.status)}</span></div>
+              <div class="mobile-ticket-title">${escapeHtml(ticket.title)}</div>
+              <div class="mobile-ticket-meta">
+                <span>${escapeHtml(ticket.area || 'Nicht zugeordnet')}</span>
+                <span>${escapeHtml(priorityLabels[ticket.priority] || ticket.priority || 'Normal')}</span>
+                <span>${escapeHtml(ticket.owner || 'Ohne Zuständigen')}</span>
+                <span>Fällig: ${escapeHtml(ticket.due_date || 'kein Termin')}</span>
+              </div>
+              ${progress ? `<div>${progress}</div>` : ''}
+              <div class="mobile-ticket-open">Antippen zum Bearbeiten</div>
+            </article>`
+          };
+        };
+        const rendered = list.map(rowMarkup);
+        rows.innerHTML = rendered.map((item) => item.row).join('');
+        mobileList.innerHTML = rendered.map((item) => item.card).join('');
       }
-    }
 
-    document.getElementById('list').addEventListener('click', async (event) => {
-      const button = event.target.closest('button');
-      if (!button) return;
-      const card = button.closest('[data-ticket-id]');
-      if (button.hasAttribute('data-add-step')) {
-        const steps = card.querySelector('[data-steps]');
-        if (steps.querySelector('.empty-steps')) steps.innerHTML = '';
-        steps.insertAdjacentHTML('beforeend', stepRow(null));
-      } else if (button.hasAttribute('data-step-remove')) {
-        const row = button.closest('.step');
+      async function loadData(message) {
+        try {
+          const [ticketData, areaData, ownerData] = await Promise.all([
+            api('/api/tickets'),
+            api('/api/areas'),
+            api('/api/owners')
+          ]);
+          tickets = Array.isArray(ticketData.tickets) ? ticketData.tickets : [];
+          areas = Array.isArray(areaData.areas) ? areaData.areas : [];
+          owners = Array.isArray(ownerData.owners) ? ownerData.owners : [];
+          updateOptions();
+          renderTickets();
+          notice(message || '');
+        } catch (error) {
+          notice(error.message, true);
+          byId('ticketRows').innerHTML = '<tr><td colspan="7" class="muted">Tickets konnten nicht geladen werden.</td></tr>';
+        }
+      }
+
+      function stepMarkup(step) {
+        return `<div class="step-row" ${step && step.id ? `data-step-id="${escapeHtml(step.id)}"` : ''}>
+          <input type="checkbox" data-step-done ${step && Number(step.done) === 1 ? 'checked' : ''} aria-label="Teilerfolg erledigt" />
+          <input type="text" data-step-title value="${escapeHtml(step ? step.title : '')}" placeholder="Teilerfolg oder Planungsschritt" />
+          <button type="button" class="danger small" data-step-remove>Entfernen</button>
+        </div>`;
+      }
+
+      function openEditor(id) {
+        const ticket = tickets.find((item) => Number(item.id) === Number(id));
+        if (!ticket) return;
+        byId('editId').value = ticket.id;
+        byId('editTitle').value = ticket.title || '';
+        byId('editArea').value = ticket.area || '';
+        byId('editOwner').value = ticket.owner || '';
+        byId('editDue').value = ticket.due_date || '';
+        byId('editPriority').value = ticket.priority || 'normal';
+        byId('editStatus').value = ticket.status || 'open';
+        byId('editDescription').value = ticket.description || '';
+        byId('editError').textContent = '';
+        byId('stepList').innerHTML = (ticket.steps || []).map(stepMarkup).join('') || '<div class="muted" id="emptySteps">Keine Punkte angelegt. Ablaufplan ist optional.</div>';
+        byId('historyList').innerHTML = (ticket.history || []).map((entry) =>
+          `<div class="history-row"><strong>${escapeHtml(entry.event)}</strong> – ${escapeHtml(entry.details || '')}<small>${escapeHtml(entry.created_at || '')}</small></div>`
+        ).join('') || '<div class="muted">Noch kein Verlauf.</div>';
+        byId('editorModal').hidden = false;
+        document.body.classList.add('editor-open');
+        byId('btnClose').textContent = window.matchMedia('(max-width: 700px)').matches ? '← Zurück zur Liste' : 'Schließen';
+        if (window.matchMedia('(max-width: 700px)').matches && !editorHistoryState) {
+          window.history.pushState({ ticketEditor: true }, '', window.location.href);
+          editorHistoryState = true;
+        }
+        byId('editTitle').focus();
+      }
+
+      function closeEditor(fromHistory) {
+        byId('editorModal').hidden = true;
+        document.body.classList.remove('editor-open');
+        if (editorHistoryState) {
+          editorHistoryState = false;
+          if (!fromHistory) window.history.back();
+        }
+      }
+
+      byId('createForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const payload = {
+          title: String(form.get('title') || '').trim(),
+          area: String(form.get('area') || '').trim(),
+          owner: String(form.get('owner') || '').trim(),
+          priority: String(form.get('priority') || 'normal')
+        };
+        try {
+          await api('/api/tickets', { method: 'POST', body: JSON.stringify(payload) });
+          event.currentTarget.reset();
+          await loadData('Ticket angelegt.');
+        } catch (error) {
+          notice(error.message, true);
+        }
+      });
+
+      byId('ticketRows').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-action="edit"]');
+        if (button) openEditor(Number(button.dataset.id));
+      });
+      byId('mobileTicketList').addEventListener('click', (event) => {
+        const card = event.target.closest('[data-mobile-ticket]');
+        if (card) openEditor(Number(card.dataset.mobileTicket));
+      });
+      byId('mobileTicketList').addEventListener('keydown', (event) => {
+        const card = event.target.closest('[data-mobile-ticket]');
+        if (card && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          openEditor(Number(card.dataset.mobileTicket));
+        }
+      });
+
+      byId('btnAddStep').addEventListener('click', () => {
+        const input = byId('newStep');
+        const title = input.value.trim();
+        if (!title) return;
+        const empty = byId('emptySteps');
+        if (empty) empty.remove();
+        byId('stepList').insertAdjacentHTML('beforeend', stepMarkup({ title, done: 0 }));
+        input.value = '';
+        input.focus();
+      });
+
+      byId('stepList').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-step-remove]');
+        if (!button) return;
+        const row = button.closest('.step-row');
         if (row.dataset.stepId) {
-          row.dataset.stepDeleted = 'true';
+          row.dataset.deleted = 'true';
           row.hidden = true;
         } else {
           row.remove();
         }
-      } else if (button.hasAttribute('data-save')) {
+      });
+
+      byId('btnSaveTicket').addEventListener('click', async () => {
+        const id = Number(byId('editId').value);
         const payload = {
-          id: Number(card.dataset.ticketId),
-          title: card.querySelector('[data-field="title"]').value.trim(),
-          area: card.querySelector('[data-field="area"]').value,
-          priority: card.querySelector('[data-field="priority"]').value,
-          owner: card.querySelector('[data-field="owner"]').value.trim(),
-          due_date: card.querySelector('[data-field="due_date"]').value,
-          status: card.querySelector('[data-field="status"]').value,
-          description: card.querySelector('[data-field="description"]').value.trim(),
-          steps: Array.from(card.querySelectorAll('.step')).map((row) => ({
+          title: byId('editTitle').value.trim(),
+          area: byId('editArea').value.trim(),
+          owner: byId('editOwner').value.trim(),
+          due_date: byId('editDue').value,
+          priority: byId('editPriority').value,
+          status: byId('editStatus').value,
+          description: byId('editDescription').value.trim(),
+          steps: Array.from(byId('stepList').querySelectorAll('.step-row')).map((row) => ({
             id: row.dataset.stepId ? Number(row.dataset.stepId) : undefined,
             title: row.querySelector('[data-step-title]').value.trim(),
             done: row.querySelector('[data-step-done]').checked,
-            deleted: row.dataset.stepDeleted === 'true'
+            deleted: row.dataset.deleted === 'true'
           }))
         };
-        const errorBox = card.querySelector('[data-error]');
         if (!payload.title) {
-          errorBox.textContent = 'Der Titel darf nicht leer sein.';
+          byId('editError').textContent = 'Der Titel darf nicht leer sein.';
           return;
         }
         try {
-          const url = `${API_BASE}/ticketsystem.0.update_ticket?value=${encodeURIComponent(JSON.stringify(payload))}&ack=false`;
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(`Speichern fehlgeschlagen (HTTP ${response.status}).`);
-          errorBox.textContent = 'Gespeichert.';
-          setTimeout(load, 400);
+          await api(`/api/tickets/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+          closeEditor();
+          await loadData('Änderungen gespeichert.');
         } catch (error) {
-          errorBox.textContent = error.message;
+          byId('editError').textContent = error.message;
         }
-      }
-    });
+      });
 
-    load();
+      byId('btnDeleteTicket').addEventListener('click', async () => {
+        if (!window.confirm('Ticket und alle zugehörigen Teilerfolge wirklich löschen?')) return;
+        try {
+          await api(`/api/tickets/${Number(byId('editId').value)}`, { method: 'DELETE' });
+          closeEditor();
+          await loadData('Ticket gelöscht.');
+        } catch (error) {
+          byId('editError').textContent = error.message;
+        }
+      });
+
+      byId('btnClose').addEventListener('click', () => closeEditor(false));
+      byId('editorModal').addEventListener('click', (event) => {
+        if (event.target === byId('editorModal')) closeEditor();
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !byId('editorModal').hidden) closeEditor();
+      });
+      window.addEventListener('popstate', () => {
+        if (editorHistoryState) closeEditor(true);
+      });
+      ['statusFilter', 'areaFilter', 'ownerFilter', 'sortOrder'].forEach((id) => byId(id).addEventListener('change', renderTickets));
+      byId('ticketSearch').addEventListener('input', renderTickets);
+      byId('btnApplyFilters').addEventListener('click', renderTickets);
+      byId('btnResetFilters').addEventListener('click', () => {
+        byId('statusFilter').value = 'active';
+        byId('areaFilter').value = '';
+        byId('ownerFilter').value = '';
+        byId('sortOrder').value = 'due';
+        byId('ticketSearch').value = '';
+        renderTickets();
+      });
+      byId('btnReload').addEventListener('click', () => loadData());
+
+      loadData();
+    })();
   </script>
 </body>
 </html>

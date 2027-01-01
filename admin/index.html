@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticketsystem v0.3.0 (SQL + Telegram)</title>
+  <title>Ticketsystem v0.4.0 (SQL + Telegram)</title>
   <script type="text/javascript" src="../../lib/js/jquery-3.2.1.min.js"></script>
   <script type="text/javascript" src="../../socket.io/socket.io.js"></script>
   <script type="text/javascript" src="../../js/translate.js"></script>
@@ -52,7 +52,7 @@
   <div class="ts-header">
     <div class="ts-title">
       <span>Ticketsystem</span>
-      <span class="badge">v0.3.0</span>
+      <span class="badge">v0.4.0</span>
       <span class="badge badge-sql">SQLite3 + Telegram</span>
     </div>
     <div class="row">
@@ -73,6 +73,7 @@
       <div class="row">
         <input type="text" id="newTicketText" placeholder="Neues Ticket eingeben..." style="flex:1; min-width:220px;" />
         <select id="newTicketArea" title="Bereich"></select>
+        <input type="text" id="newTicketOwner" list="ownerOptionsAdmin" placeholder="Owner optional" />
         <select id="newTicketPrio">
           <option value="normal">Priorität: Normal</option>
           <option value="high">Priorität: Hoch</option>
@@ -106,6 +107,15 @@
           </label>
           <label>Bereich: <select id="areaFilter"><option value="">Alle Bereiche</option></select></label>
           <input type="text" id="ticketSearch" placeholder="Tickets suchen..." />
+          <label>Sortierung:
+            <select id="ticketSort">
+              <option value="due">Fälligkeit (bald zuerst)</option>
+              <option value="priority">Priorität (hoch zuerst)</option>
+              <option value="created">Neueste zuerst</option>
+              <option value="title">Titel (A–Z)</option>
+            </select>
+          </label>
+          <button type="button" class="btn-ts btn-xs" id="btnApplyFilters">Filter anwenden</button>
           <label>Standard-Priorität (Adapter):
             <select id="defaultPriority" class="value">
               <option value="normal">Normal</option>
@@ -113,6 +123,13 @@
               <option value="low">Niedrig</option>
             </select>
           </label>
+          <label>Direkteditor-Port:
+            <input type="number" id="editorPort" class="value" min="1024" max="65535" step="1" />
+          </label>
+          <label>Editor-Host für Telegram-Link (optional):
+            <input type="text" id="editorHost" class="value" placeholder="Hostname/IP ohne Schema oder Port" />
+          </label>
+          <small>Direktzugriff im Heimnetz: http://&lt;ioBroker-IP&gt;:&lt;Port&gt;/ (ohne Anmeldung)</small>
         </div>
       </div>
 
@@ -170,6 +187,8 @@
     </div>
   </div>
 
+  <datalist id="ownerOptionsAdmin"></datalist>
+
   <div class="modal" id="ticketEditor" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
       <div class="row" style="justify-content:space-between;">
@@ -188,7 +207,7 @@
         </label>
       </div>
       <div class="row" style="margin-top:8px;">
-        <label>Owner <input type="text" id="editOwner" /></label>
+        <label>Owner <input type="text" id="editOwner" list="ownerOptionsAdmin" /></label>
         <label>Fällig am <input type="date" id="editDueDate" /></label>
         <label>Status
           <select id="editStatus">
@@ -254,6 +273,16 @@
           const matchesArea = !areaFilter || (t.area || '') === areaFilter;
           const haystack = `${t.title || ''} ${t.description || ''} ${t.owner || ''} ${t.area || ''}`.toLocaleLowerCase();
           return matchesStatus && matchesArea && (!search || haystack.includes(search));
+        });
+        const sort = document.getElementById('ticketSort').value;
+        const priorityRank = { high: 0, normal: 1, low: 2 };
+        list.sort((a, b) => {
+          if (sort === 'priority') return (priorityRank[a.priority] ?? 1) - (priorityRank[b.priority] ?? 1) || Number(b.id) - Number(a.id);
+          if (sort === 'created') return String(b.created_at || '').localeCompare(String(a.created_at || '')) || Number(b.id) - Number(a.id);
+          if (sort === 'title') return String(a.title || '').localeCompare(String(b.title || ''), 'de', { sensitivity: 'base' });
+          if (!a.due_date && b.due_date) return 1;
+          if (a.due_date && !b.due_date) return -1;
+          return String(a.due_date || '').localeCompare(String(b.due_date || '')) || Number(b.id) - Number(a.id);
         });
 
         const tbody = document.getElementById('ticketBody');
@@ -334,6 +363,11 @@
             <button type="button" class="btn-ts btn-red btn-xs" data-area-action="delete" data-area-index="${index}">Entfernen</button>
           </div>
         `).join('');
+        const owners = [...new Set(tickets.map((ticket) => String(ticket.owner || '').trim()).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' }));
+        document.getElementById('ownerOptionsAdmin').innerHTML = owners.map((owner) =>
+          `<option value="${escapeHtml(owner)}"></option>`
+        ).join('');
       }
 
       function markSettingsChanged() {
@@ -440,9 +474,10 @@
         const prio = document.getElementById('newTicketPrio').value;
         const sock = getSock();
         if (sock) {
-          sock.emit('setState', `${inst}.create`, { val: JSON.stringify({ text, priority: prio, area: document.getElementById('newTicketArea').value, source: 'Admin' }), ack: false });
+          sock.emit('setState', `${inst}.create`, { val: JSON.stringify({ text, priority: prio, area: document.getElementById('newTicketArea').value, owner: document.getElementById('newTicketOwner').value.trim(), source: 'Admin' }), ack: false });
         }
         inp.value = '';
+        document.getElementById('newTicketOwner').value = '';
         setTimeout(loadAll, 450);
       });
 
@@ -593,7 +628,9 @@
 
       document.getElementById('statusFilter').addEventListener('change', renderTickets);
       document.getElementById('areaFilter').addEventListener('change', renderTickets);
+      document.getElementById('ticketSort').addEventListener('change', renderTickets);
       document.getElementById('ticketSearch').addEventListener('input', renderTickets);
+      document.getElementById('btnApplyFilters').addEventListener('click', renderTickets);
       document.getElementById('shopFilter').addEventListener('change', () => {
         try { localStorage.setItem('ticketsystem.shoppingFilter', document.getElementById('shopFilter').value); } catch (e) {}
         renderShopping();
@@ -608,7 +645,15 @@
         if (settings && settings.defaultPriority) {
           document.getElementById('defaultPriority').value = settings.defaultPriority;
         }
+        document.getElementById('editorPort').value = settings && settings.editorPort ? settings.editorPort : 8094;
+        document.getElementById('editorHost').value = settings && settings.editorHost ? settings.editorHost : '';
         document.getElementById('defaultPriority').addEventListener('change', () => {
+          if (onChangeCb) onChangeCb();
+        });
+        document.getElementById('editorPort').addEventListener('change', () => {
+          if (onChangeCb) onChangeCb();
+        });
+        document.getElementById('editorHost').addEventListener('change', () => {
           if (onChangeCb) onChangeCb();
         });
         try {
@@ -623,7 +668,9 @@
       window.save = function (callback) {
         callback({
           defaultPriority: document.getElementById('defaultPriority').value,
-          areas: areas.map((area) => area.trim()).filter(Boolean)
+          areas: areas.map((area) => area.trim()).filter(Boolean),
+          editorPort: Number(document.getElementById('editorPort').value) || 8094,
+          editorHost: document.getElementById('editorHost').value.trim()
         });
       };
 

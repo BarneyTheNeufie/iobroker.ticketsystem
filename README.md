@@ -15,6 +15,14 @@ Neue Tickets lassen sich schnell über die Admin-Oberfläche, den Adapter-State 
 
 Ein Ticket kann die Status **Offen**, **Zu vervollständigen**, **In Arbeit** und **Erledigt** haben. Die Ersteinschätzung kann kurz bleiben. Beschreibung, Teilerfolge und ein optionaler Ablaufplan werden erst bei der späteren Bearbeitung ergänzt. Teilerfolge lassen sich einzeln abhaken. Wird einem erledigten Ticket ein neuer Punkt hinzugefügt, wechselt es automatisch auf **Zu vervollständigen**.
 
+## Direkter Webeditor
+
+Der Editor läuft unabhängig von der ioBroker-Admin-Oberfläche direkt auf Port **8094**: `http://<ioBroker-IP>:8094/`. Der Port lässt sich in den Adaptereinstellungen ändern; ein Wechsel erfordert einen Adapterneustart. Optional kann dort ein Hostname oder eine IP-Adresse für den Telegram-Browserlink eingetragen werden. Bleibt das Feld leer, enthält die Telegram-Nachricht keinen Browserlink.
+
+Die Editorseite bietet Status-, Bereichs- und Ownerfilter, Sortierung nach Fälligkeit, Priorität, Erstellungsdatum oder Titel sowie eine Suche. Fälligkeit wird über einen Datumspicker eingegeben. Bereiche und Owner werden als Vorschläge angeboten; neu gespeicherte Werte erscheinen automatisch in zukünftigen Auswahllisten. Auf schmalen Displays wird die Tabelle automatisch zu antippbaren Ticketkarten; die Bearbeitung öffnet sich als Vollbild mit Zurück-Navigation.
+
+Der Editor benötigt keine Anmeldung und akzeptiert Verbindungen nur aus privaten IPv4-/IPv6-Netzen. Den Port nicht ins Internet weiterleiten.
+
 ## Einkaufsliste
 
 Artikel haben die Status **Offen** und **Besorgt**. „Besorgt“ gilt sowohl für Artikel im Einkaufswagen als auch für bereits gekaufte Artikel. Die Admin-Oberfläche kann offene oder besorgte Artikel getrennt beziehungsweise gemeinsam anzeigen; die gewählte Ansicht bleibt im Browser gespeichert.

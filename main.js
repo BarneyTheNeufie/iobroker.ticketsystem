@@ -1,5 +1,9 @@
 'use strict';
 
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
 const utils = require('@iobroker/adapter-core');
 
 class Ticketsystem extends utils.Adapter {
@@ -10,9 +14,10 @@ class Ticketsystem extends utils.Adapter {
         });
         this.sqlInstance = 'sql.0';
         this.telegramInstance = 'telegram.0';
-        this.webUrl = 'http://192.168.1.246:8081/adapter/ticketsystem/edit.html';
+        this.webUrl = '';
         this.pendingDateInput = {}; // merkt sich pro User, für welches Ticket ein Freitext-Datum erwartet wird
         this.overdueTimer = null;
+        this.webServer = null;
         this.ticketStatuses = ['open', 'to_complete', 'in_progress', 'done'];
 
         this.on('ready', this.onReady.bind(this));
@@ -22,7 +27,7 @@ class Ticketsystem extends utils.Adapter {
     }
 
     async onReady() {
-        this.log.info('Ticketsystem v0.3.0 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
+        this.log.info('Ticketsystem v0.4.0 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
 
         await this.ensureObjects();
         await this.initDatabase();
@@ -35,6 +40,11 @@ class Ticketsystem extends utils.Adapter {
 
         await this.refreshAllStates();
         this.scheduleOverdueCheck();
+        try {
+            await this.startWebServer();
+        } catch (e) {
+            this.log.error('Direkter Webeditor konnte nicht gestartet werden: ' + e.message);
+        }
     }
 
     async ensureObjects() {
@@ -79,6 +89,235 @@ class Ticketsystem extends utils.Adapter {
         });
     }
 
+    async startWebServer() {
+        const port = Number(this.config.editorPort || 8094);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+            throw new Error('Der Webeditor-Port muss zwischen 1024 und 65535 liegen.');
+        }
+        const editorHost = String(this.config.editorHost || '').trim();
+        let editorUrl = '';
+        if (editorHost) {
+            let parsedHost;
+            try {
+                parsedHost = new URL(`http://${editorHost}`);
+            } catch (e) {
+                throw new Error('Der Direkteditor-Host muss eine gültige IP-Adresse oder ein Hostname ohne Port sein.');
+            }
+            if (!parsedHost.hostname || parsedHost.username || parsedHost.password || parsedHost.port || parsedHost.pathname !== '/' || parsedHost.search || parsedHost.hash) {
+                throw new Error('Der Direkteditor-Host muss eine gültige IP-Adresse oder ein Hostname ohne Port sein.');
+            }
+            editorUrl = `http://${parsedHost.hostname}:${port}/`;
+        }
+        this.webEditorHtml = await fs.promises.readFile(path.join(__dirname, 'admin', 'edit.html'));
+        const server = http.createServer((req, res) => {
+            this.handleWebRequest(req, res).catch((e) => {
+                this.log.error('Webeditor-Anfrage fehlgeschlagen: ' + e.message);
+                if (!res.headersSent) this.sendWebJson(res, e.statusCode || 500, { error: e.message });
+                else res.destroy();
+            });
+        });
+
+        await new Promise((resolve, reject) => {
+            const onError = (error) => {
+                server.removeListener('listening', onListening);
+                reject(error);
+            };
+            const onListening = () => {
+                server.removeListener('error', onError);
+                resolve();
+            };
+            server.once('error', onError);
+            server.once('listening', onListening);
+            server.listen(port, '0.0.0.0');
+        });
+        server.on('error', (e) => this.log.error('Webeditor-Serverfehler: ' + e.message));
+        this.webServer = server;
+        this.webUrl = editorUrl;
+        this.log.info(`Direkter Webeditor erreichbar auf Port ${port} (im Heimnetz: http://<ioBroker-IP>:${port}/).`);
+    }
+
+    sendWebJson(res, status, value) {
+        res.writeHead(status, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'
+        });
+        res.end(JSON.stringify(value));
+    }
+
+    async readWebJson(req) {
+        const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (contentType !== 'application/json') {
+            const error = new Error('Content-Type muss application/json sein.');
+            error.statusCode = 415;
+            throw error;
+        }
+
+        return new Promise((resolve, reject) => {
+            const chunks = [];
+            let size = 0;
+            let tooLarge = false;
+            req.on('data', (chunk) => {
+                size += Buffer.byteLength(chunk);
+                if (size > 65536) {
+                    tooLarge = true;
+                    chunks.length = 0;
+                    return;
+                }
+                if (!tooLarge) chunks.push(chunk);
+            });
+            req.on('end', () => {
+                if (tooLarge) {
+                    const error = new Error('Anfrage ist zu groß (maximal 64 KB).');
+                    error.statusCode = 413;
+                    reject(error);
+                    return;
+                }
+                try {
+                    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('JSON muss ein Objekt sein.');
+                    resolve(value);
+                } catch (e) {
+                    const error = new Error('Ungültiger JSON-Anfrageinhalt.');
+                    error.statusCode = 400;
+                    reject(error);
+                }
+            });
+            req.on('error', reject);
+        });
+    }
+
+    async handleWebRequest(req, res) {
+        const url = new URL(req.url, 'http://localhost');
+        if (!this.isPrivateClient(req.socket.remoteAddress)) {
+            this.sendWebJson(res, 403, { error: 'Der Direkteditor ist nur aus einem privaten Netzwerk erreichbar.' });
+            return;
+        }
+        if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+            res.writeHead(200, {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                'X-Frame-Options': 'DENY',
+                'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            });
+            res.end(this.webEditorHtml);
+            return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/tickets') {
+            this.sendWebJson(res, 200, { tickets: await this.getTicketsWithDetails() });
+            return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/areas') {
+            this.sendWebJson(res, 200, { areas: await this.getAvailableAreas() });
+            return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/owners') {
+            const rows = await this.querySql("SELECT DISTINCT owner FROM ts_tickets WHERE TRIM(owner) != '' ORDER BY owner COLLATE NOCASE");
+            this.sendWebJson(res, 200, { owners: rows.map((row) => row.owner).filter(Boolean) });
+            return;
+        }
+
+        if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+            const origin = req.headers.origin;
+            if (origin) {
+                let originUrl;
+                try {
+                    originUrl = new URL(origin);
+                } catch (e) {
+                    originUrl = null;
+                }
+                if (!originUrl || originUrl.protocol !== 'http:' || originUrl.host.toLowerCase() !== String(req.headers.host || '').toLowerCase()) {
+                    this.sendWebJson(res, 403, { error: 'Ursprungsadresse stimmt nicht mit dem Webeditor überein.' });
+                    return;
+                }
+            }
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/tickets') {
+            const body = await this.readWebJson(req);
+            const title = String(body.title || '').trim();
+            if (!title) {
+                const error = new Error('Der Ticket-Titel darf nicht leer sein.');
+                error.statusCode = 400;
+                throw error;
+            }
+            const ticket = await this.createTicket(JSON.stringify({
+                text: title,
+                area: String(body.area || ''),
+                owner: String(body.owner || ''),
+                priority: String(body.priority || 'normal'),
+                source: 'Webeditor'
+            }));
+            if (!ticket) throw new Error('Ticket konnte nicht angelegt werden.');
+            this.sendWebJson(res, 201, { ok: true, ticket });
+            return;
+        }
+
+        const ticketMatch = url.pathname.match(/^\/api\/tickets\/(\d+)$/);
+        if (ticketMatch && req.method === 'PUT') {
+            const body = await this.readWebJson(req);
+            await this.updateTicketRecord({ ...body, id: Number(ticketMatch[1]) });
+            await this.refreshAllStates();
+            const ticket = (await this.getTicketsWithDetails()).find((item) => Number(item.id) === Number(ticketMatch[1]));
+            this.sendWebJson(res, 200, { ok: true, ticket });
+            return;
+        }
+        if (ticketMatch && req.method === 'DELETE') {
+            await this.deleteTicket(Number(ticketMatch[1]));
+            await this.refreshAllStates();
+            this.sendWebJson(res, 200, { ok: true });
+            return;
+        }
+
+        this.sendWebJson(res, 404, { error: 'Endpunkt nicht gefunden.' });
+    }
+
+    isPrivateClient(address) {
+        if (!address) return false;
+        const normalized = address.replace(/^::ffff:/i, '').toLowerCase();
+        if (normalized === '::1' || normalized.startsWith('fc') || normalized.startsWith('fd') || /^fe[89ab]/.test(normalized)) return true;
+        if (!net.isIPv4(normalized)) return false;
+        const octets = normalized.split('.').map(Number);
+        return octets[0] === 10 || octets[0] === 127 ||
+            (octets[0] === 192 && octets[1] === 168) ||
+            (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31);
+    }
+
+    getConfiguredAreas() {
+        const configured = Array.isArray(this.config.areas) ? this.config.areas : ['Smarthome', 'Webseite'];
+        return [...new Set(configured.map((area) => String(area).trim()).filter(Boolean))];
+    }
+
+    async getAvailableAreas() {
+        const assigned = await this.querySql("SELECT DISTINCT area FROM ts_tickets WHERE TRIM(area) != '' ORDER BY area COLLATE NOCASE");
+        return [...new Set([...this.getConfiguredAreas(), ...assigned.map((row) => String(row.area || '').trim()).filter(Boolean)])];
+    }
+
+    async getTicketsWithDetails() {
+        const tickets = await this.querySql('SELECT * FROM ts_tickets ORDER BY id DESC');
+        const steps = await this.querySql('SELECT * FROM ts_ticket_steps ORDER BY id ASC');
+        const history = await this.querySql('SELECT * FROM ts_ticket_history ORDER BY id DESC');
+        const stepsByTicket = new Map();
+        const historyByTicket = new Map();
+        for (const step of steps) {
+            const items = stepsByTicket.get(Number(step.ticket_id)) || [];
+            items.push(step);
+            stepsByTicket.set(Number(step.ticket_id), items);
+        }
+        for (const event of history) {
+            const items = historyByTicket.get(Number(event.ticket_id)) || [];
+            items.push(event);
+            historyByTicket.set(Number(event.ticket_id), items);
+        }
+        for (const ticket of tickets) {
+            ticket.steps = stepsByTicket.get(Number(ticket.id)) || [];
+            ticket.history = historyByTicket.get(Number(ticket.id)) || [];
+        }
+        return tickets;
+    }
+
     esc(val) {
         return String(val ?? '').replace(/'/g, "''");
     }
@@ -100,12 +339,17 @@ class Ticketsystem extends utils.Adapter {
         if (data.status !== undefined) {
             if (!this.ticketStatuses.includes(data.status)) throw new Error('Ungültiger Ticketstatus.');
         }
+        if (data.title !== undefined && !String(data.title).trim()) throw new Error('Der Ticket-Titel darf nicht leer sein.');
+        if (data.priority !== undefined && !['low', 'normal', 'high'].includes(data.priority)) {
+            throw new Error('Ungültige Priorität.');
+        }
         for (const field of ['title', 'owner', 'due_date', 'priority', 'area', 'description']) {
             if (data[field] !== undefined) sets.push(`${field}='${this.esc(data[field])}'`);
         }
 
         const addedSteps = [];
         const removedSteps = [];
+        const stepEvents = [];
         if (Array.isArray(data.steps)) {
             const existing = await this.querySql(`SELECT id, title, done FROM ts_ticket_steps WHERE ticket_id=${id}`);
             const existingSteps = new Map(existing.map((step) => [Number(step.id), step]));
@@ -119,11 +363,14 @@ class Ticketsystem extends utils.Adapter {
                 const title = String(step.title || '').trim();
                 if (!title) continue;
                 if (Number.isInteger(stepId) && existingSteps.has(stepId)) {
-                    const oldDone = Number(existingSteps.get(stepId).done) === 1;
+                    const existingStep = existingSteps.get(stepId);
+                    const oldDone = Number(existingStep.done) === 1;
                     const newDone = Boolean(step.done);
                     await this.querySql(
                         `UPDATE ts_ticket_steps SET title='${this.esc(title)}', done=${newDone ? 1 : 0}, completed_at=${newDone ? (oldDone ? 'completed_at' : `'${now}'`) : 'NULL'} WHERE id=${stepId} AND ticket_id=${id}`
                     );
+                    if (existingStep.title !== title) stepEvents.push({ event: 'Punkt geändert', details: `${existingStep.title} → ${title}` });
+                    if (oldDone !== newDone) stepEvents.push({ event: newDone ? 'Punkt erledigt' : 'Punkt wieder geöffnet', details: title });
                 } else {
                     await this.querySql(
                         `INSERT INTO ts_ticket_steps (ticket_id, title, done, created_at) VALUES (${id}, '${this.esc(title)}', 0, '${now}')`
@@ -142,12 +389,23 @@ class Ticketsystem extends utils.Adapter {
         }
         for (const title of addedSteps) await this.recordTicketHistory(id, 'Punkt hinzugefügt', title);
         for (const title of removedSteps) await this.recordTicketHistory(id, 'Punkt entfernt', title);
+        for (const event of stepEvents) await this.recordTicketHistory(id, event.event, event.details);
     }
 
     async recordTicketHistory(ticketId, event, details) {
         await this.querySql(
             `INSERT INTO ts_ticket_history (ticket_id, event, details, created_at) VALUES (${Number(ticketId)}, '${this.esc(event)}', '${this.esc(details)}', '${new Date().toISOString()}')`
         );
+    }
+
+    async deleteTicket(id) {
+        const ticketId = Number(id);
+        if (!Number.isInteger(ticketId) || ticketId <= 0) throw new Error('Ungültige Ticket-ID.');
+        const ticket = await this.querySql(`SELECT id FROM ts_tickets WHERE id=${ticketId}`);
+        if (!ticket.length) throw new Error(`Ticket ${ticketId} wurde nicht gefunden.`);
+        await this.querySql(`DELETE FROM ts_ticket_steps WHERE ticket_id=${ticketId}`);
+        await this.querySql(`DELETE FROM ts_ticket_history WHERE ticket_id=${ticketId}`);
+        await this.querySql(`DELETE FROM ts_tickets WHERE id=${ticketId}`);
     }
 
     async initDatabase() {
@@ -290,7 +548,8 @@ class Ticketsystem extends utils.Adapter {
             title = String(rawVal).trim();
         }
 
-        if (!title) return;
+        if (!title) return null;
+        if (!['low', 'normal', 'high'].includes(priority)) priority = this.config.defaultPriority || 'normal';
 
         const now = new Date().toISOString();
         try {
@@ -304,18 +563,21 @@ class Ticketsystem extends utils.Adapter {
             `);
 
             await this.setStateAsync('last_ticket', `${code}: ${title}`, true);
-            await this.refreshAllStates();
-            await this.writeCentralLog(`Neues Ticket ${code} erstellt: "${title}" (${source})`, 'success');
-            this.log.info(`SQL-Ticket erstellt: ${code} – "${title}" (${source})`);
-
             const inserted = await this.querySql(`SELECT * FROM ts_tickets WHERE ticket_code='${this.esc(code)}' ORDER BY id DESC LIMIT 1`);
             if (inserted && inserted[0]) {
                 await this.recordTicketHistory(inserted[0].id, 'Ticket erstellt', title);
+            }
+            await this.refreshAllStates();
+            await this.writeCentralLog(`Neues Ticket ${code} erstellt: "${title}" (${source})`, 'success');
+            this.log.info(`SQL-Ticket erstellt: ${code} – "${title}" (${source})`);
+            if (inserted && inserted[0]) {
                 this.sendTicketCard(inserted[0], '🆕 Neues Ticket');
             }
+            return inserted && inserted[0] ? inserted[0] : null;
         } catch (e) {
             this.log.error('Fehler beim Anlegen des Tickets: ' + e.message);
             await this.writeCentralLog(`Fehler beim Anlegen von "${title}": ${e.message}`, 'error');
+            return null;
         }
     }
 
@@ -333,8 +595,8 @@ class Ticketsystem extends utils.Adapter {
             `📂 Bereich: <b>${htmlEscape(t.area || 'Nicht zugeordnet')}</b>\n` +
             `👤 Owner: <b>${htmlEscape(owner)}</b>\n` +
             `📅 Fällig: <b>${htmlEscape(due)}</b>\n` +
-            `📌 Status: <b>${htmlEscape(statusTxt)}</b> | Quelle: ${htmlEscape(t.source || '-')}\n` +
-            `🌐 <a href="${this.webUrl}">Im Browser öffnen &amp; bearbeiten</a>`;
+            `📌 Status: <b>${htmlEscape(statusTxt)}</b> | Quelle: ${htmlEscape(t.source || '-')}` +
+            (this.webUrl ? `\n🌐 <a href="${htmlEscape(this.webUrl)}">Im Browser öffnen &amp; bearbeiten</a>` : '');
 
         this.sendTo(this.telegramInstance, 'send', {
             text,
@@ -507,26 +769,8 @@ class Ticketsystem extends utils.Adapter {
 
     async refreshAllStates() {
         try {
-            const tickets = await this.querySql('SELECT * FROM ts_tickets ORDER BY id DESC');
+            const tickets = await this.getTicketsWithDetails();
             const shopping = await this.querySql('SELECT * FROM ts_shopping ORDER BY done ASC, id DESC');
-            const steps = await this.querySql('SELECT * FROM ts_ticket_steps ORDER BY id ASC');
-            const history = await this.querySql('SELECT * FROM ts_ticket_history ORDER BY id DESC');
-            const stepsByTicket = new Map();
-            const historyByTicket = new Map();
-            for (const step of steps) {
-                const ticketSteps = stepsByTicket.get(Number(step.ticket_id)) || [];
-                ticketSteps.push(step);
-                stepsByTicket.set(Number(step.ticket_id), ticketSteps);
-            }
-            for (const event of history) {
-                const ticketHistory = historyByTicket.get(Number(event.ticket_id)) || [];
-                ticketHistory.push(event);
-                historyByTicket.set(Number(event.ticket_id), ticketHistory);
-            }
-            for (const ticket of tickets) {
-                ticket.steps = stepsByTicket.get(Number(ticket.id)) || [];
-                ticket.history = historyByTicket.get(Number(ticket.id)) || [];
-            }
 
             await this.setStateAsync('tickets_json', JSON.stringify(tickets), true);
             const areas = Array.isArray(this.config.areas) ? this.config.areas.filter((area) => typeof area === 'string') : ['Smarthome', 'Webseite'];
@@ -610,10 +854,7 @@ class Ticketsystem extends utils.Adapter {
                 await this.refreshAllStates();
                 if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
             } else if (obj.command === 'deleteTicket') {
-                const id = Number(msg.id);
-                await this.querySql(`DELETE FROM ts_ticket_steps WHERE ticket_id=${id}`);
-                await this.querySql(`DELETE FROM ts_ticket_history WHERE ticket_id=${id}`);
-                await this.querySql(`DELETE FROM ts_tickets WHERE id=${id}`);
+                await this.deleteTicket(msg.id);
                 await this.refreshAllStates();
                 if (obj.callback) this.sendTo(obj.from, obj.command, { ok: true }, obj.callback);
             } else if (obj.command === 'toggleShopping') {
@@ -635,12 +876,13 @@ class Ticketsystem extends utils.Adapter {
     }
 
     onUnload(callback) {
-        try {
-            if (this.overdueTimer) clearInterval(this.overdueTimer);
-            callback();
-        } catch (e) {
-            callback();
+        if (this.overdueTimer) clearInterval(this.overdueTimer);
+        if (this.webServer) {
+            this.webServer.close(() => callback());
+            this.webServer = null;
+            return;
         }
+        callback();
     }
 }
 
