@@ -1,8 +1,12 @@
 {
   "common": {
     "name": "ticketsystem",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "news": {
+      "0.5.0": {
+        "en": "Added per-person Telegram notifications, Google Calendar event synchronization and setup guidance in instance settings",
+        "de": "Personenbezogene Telegram-Benachrichtigungen, Google-Kalender-Synchronisierung und Einrichtungsanleitung in den Instanzeinstellungen ergänzt"
+      },
       "0.4.0": {
         "en": "Added a standalone LAN web editor with filtering, sorting, date selection, mobile ticket cards and reusable area and owner suggestions",
         "de": "Eigenständigen Webeditor im Heimnetz mit Filtern, Sortierung, Datumsauswahl, mobilen Ticketkarten und wiederverwendbaren Bereichs- und Owner-Vorschlägen hinzugefügt"
@@ -60,6 +64,14 @@
     "defaultPriority": "normal",
     "editorPort": 8094,
     "editorHost": "",
+    "dueReminderTime": "09:00",
+    "calendarEventTime": "09:00",
+    "calendarTimezone": "Europe/Berlin",
+    "notificationUsers": [],
+    "calendarEnabled": false,
+    "calendarClientId": "",
+    "calendarClientSecret": "",
+    "calendarRefreshToken": "",
     "areas": [
       "Smarthome",
       "Webseite"

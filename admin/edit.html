@@ -106,6 +106,9 @@
       <label>Owner
         <input type="text" name="owner" list="ownerOptions" placeholder="Name wählen oder neu eingeben" />
       </label>
+      <label>Erstellt von
+        <input type="text" name="created_by" list="ownerOptions" placeholder="Name für Erledigungsinfo (optional)" />
+      </label>
       <label>Priorität
         <select name="priority"><option value="normal">Normal</option><option value="high">Hoch</option><option value="low">Niedrig</option></select>
       </label>
@@ -386,6 +389,7 @@
           title: String(form.get('title') || '').trim(),
           area: String(form.get('area') || '').trim(),
           owner: String(form.get('owner') || '').trim(),
+          created_by: String(form.get('created_by') || '').trim(),
           priority: String(form.get('priority') || 'normal')
         };
         try {

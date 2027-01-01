@@ -18,6 +18,11 @@ class Ticketsystem extends utils.Adapter {
         this.pendingDateInput = {}; // merkt sich pro User, für welches Ticket ein Freitext-Datum erwartet wird
         this.overdueTimer = null;
         this.webServer = null;
+        this.calendarAccessToken = '';
+        this.calendarTokenExpiresAt = 0;
+        this.calendarConfigWarningLogged = false;
+        this.scheduledWorkRunning = false;
+        this.notificationWarnings = new Set();
         this.ticketStatuses = ['open', 'to_complete', 'in_progress', 'done'];
 
         this.on('ready', this.onReady.bind(this));
@@ -27,7 +32,7 @@ class Ticketsystem extends utils.Adapter {
     }
 
     async onReady() {
-        this.log.info('Ticketsystem v0.4.0 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Web) gestartet.');
+        this.log.info('Ticketsystem v0.5.0 (SQLite3 via ' + this.sqlInstance + ' + Telegram + Kalender + Web) gestartet.');
 
         await this.ensureObjects();
         await this.initDatabase();
@@ -247,6 +252,7 @@ class Ticketsystem extends utils.Adapter {
                 text: title,
                 area: String(body.area || ''),
                 owner: String(body.owner || ''),
+                created_by: String(body.created_by || ''),
                 priority: String(body.priority || 'normal'),
                 source: 'Webeditor'
             }));
@@ -326,11 +332,270 @@ class Ticketsystem extends utils.Adapter {
         return ({ open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' })[status] || status;
     }
 
+    getNotificationUsers() {
+        return Array.isArray(this.config.notificationUsers) ? this.config.notificationUsers
+            .filter((user) => user && typeof user === 'object' && String(user.name || '').trim())
+            .map((user) => ({
+                name: String(user.name).trim(),
+                telegramUser: String(user.telegramUser || '').trim(),
+                notifyOnNewTicket: user.notifyOnNewTicket !== false,
+                notifyOnDue: user.notifyOnDue !== false,
+                notifyOnCompletion: user.notifyOnCompletion !== false,
+                createCalendarEvent: Boolean(user.createCalendarEvent),
+                calendarId: String(user.calendarId || '').trim(),
+                email: String(user.email || '').trim()
+            })) : [];
+    }
+
+    getNotificationUser(name) {
+        const normalized = String(name || '').trim().toLocaleLowerCase('de-DE');
+        return normalized ? this.getNotificationUsers().find((user) => user.name.toLocaleLowerCase('de-DE') === normalized) : null;
+    }
+
+    warnNotificationSetup(key, message) {
+        if (this.notificationWarnings.has(key)) return;
+        this.notificationWarnings.add(key);
+        this.log.warn(message);
+    }
+
+    getLocalDateTime(timeZone, date = new Date()) {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+        }).formatToParts(date);
+        const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+        return {
+            date: `${values.year}-${values.month}-${values.day}`,
+            time: `${values.hour}:${values.minute}`
+        };
+    }
+
+    sendPrivateTelegram(user, text) {
+        if (!user.telegramUser) return Promise.resolve(false);
+        return new Promise((resolve, reject) => {
+            this.sendTo(this.telegramInstance, 'send', { text, user: user.telegramUser }, (result) => {
+                if (result && result.error) {
+                    reject(new Error(String(result.error)));
+                    return;
+                }
+                resolve(typeof result === 'number' ? result > 0 : true);
+            });
+        });
+    }
+
+    async getGoogleAccessToken() {
+        if (this.calendarAccessToken && Date.now() < this.calendarTokenExpiresAt - 60000) return this.calendarAccessToken;
+        const { calendarClientId, calendarClientSecret, calendarRefreshToken } = this.config;
+        if (!calendarClientId || !calendarClientSecret || !calendarRefreshToken) {
+            throw new Error('Google Calendar ist aktiviert, aber OAuth-Client-ID, Client-Secret oder Refresh-Token fehlt.');
+        }
+        const response = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                client_id: calendarClientId,
+                client_secret: calendarClientSecret,
+                refresh_token: calendarRefreshToken,
+                grant_type: 'refresh_token'
+            })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.access_token) {
+            throw new Error(`Google OAuth konnte kein Zugriffstoken ausstellen (HTTP ${response.status}${result.error ? `, ${result.error}` : ''}).`);
+        }
+        this.calendarAccessToken = result.access_token;
+        this.calendarTokenExpiresAt = Date.now() + Number(result.expires_in || 3600) * 1000;
+        return this.calendarAccessToken;
+    }
+
+    async googleCalendarRequest(url, method, body) {
+        const accessToken = await this.getGoogleAccessToken();
+        const response = await fetch(url, {
+            method,
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                ...(body ? { 'Content-Type': 'application/json' } : {})
+            },
+            ...(body ? { body: JSON.stringify(body) } : {})
+        });
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error(`Google Calendar API-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
+        return response.status === 204 ? {} : response.json();
+    }
+
+    async syncCalendarEvents() {
+        if (!this.config.calendarEnabled) return;
+        const credentialsReady = this.config.calendarClientId && this.config.calendarClientSecret && this.config.calendarRefreshToken;
+        if (!credentialsReady) {
+            if (!this.calendarConfigWarningLogged) {
+                this.log.warn('Google Calendar ist aktiviert, aber OAuth-Zugangsdaten fehlen. Kalender-Synchronisierung pausiert.');
+                this.calendarConfigWarningLogged = true;
+            }
+            return;
+        }
+        this.calendarConfigWarningLogged = false;
+        const tickets = await this.querySql('SELECT id, ticket_code, title, status, owner, due_date, area, description, calendar_id, calendar_event_id, calendar_event_hash FROM ts_tickets ORDER BY id');
+        const timeZone = String(this.config.calendarTimezone || 'Europe/Berlin').trim();
+        const eventTime = String(this.config.calendarEventTime || '09:00');
+        if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(eventTime)) throw new Error('Kalender-Uhrzeit muss im Format HH:MM angegeben werden.');
+        new Intl.DateTimeFormat('en', { timeZone });
+
+        for (const ticket of tickets) {
+            const user = this.getNotificationUser(ticket.owner);
+            if (user && user.createCalendarEvent && !user.calendarId) {
+                this.warnNotificationSetup(`calendar:${user.name}`, `Für ${user.name} ist ein Kalendereintrag aktiviert, aber keine Google-Kalender-ID eingetragen.`);
+            }
+            const shouldHaveEvent = user && user.createCalendarEvent && user.calendarId && ticket.due_date;
+            const eventId = `e${Number(ticket.id).toString(16)}`;
+            const oldCalendarId = String(ticket.calendar_id || '');
+            const oldEventId = String(ticket.calendar_event_id || '');
+            const desiredCalendarId = shouldHaveEvent ? user.calendarId : '';
+            if (oldCalendarId && oldEventId && oldCalendarId !== desiredCalendarId) {
+                await this.googleCalendarRequest(
+                    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(oldCalendarId)}/events/${oldEventId}`,
+                    'DELETE'
+                );
+                await this.querySql(`UPDATE ts_tickets SET calendar_id='', calendar_event_id='', calendar_event_hash='' WHERE id=${Number(ticket.id)}`);
+                ticket.calendar_id = '';
+                ticket.calendar_event_id = '';
+                ticket.calendar_event_hash = '';
+            }
+            if (!shouldHaveEvent) {
+                if (ticket.calendar_id && ticket.calendar_event_id) {
+                    await this.googleCalendarRequest(
+                        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(ticket.calendar_id)}/events/${ticket.calendar_event_id}`,
+                        'DELETE'
+                    );
+                    await this.querySql(`UPDATE ts_tickets SET calendar_id='', calendar_event_id='', calendar_event_hash='' WHERE id=${Number(ticket.id)}`);
+                }
+                continue;
+            }
+
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(ticket.due_date) || Number.isNaN(Date.parse(`${ticket.due_date}T12:00:00Z`))) {
+                throw new Error(`Ticket ${ticket.ticket_code || ticket.id} hat ein ungültiges Fälligkeitsdatum.`);
+            }
+            if (user.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user.email)) {
+                throw new Error(`Die E-Mail-Adresse der Person „${user.name}“ ist ungültig.`);
+            }
+            const startDateTime = `${ticket.due_date}T${eventTime}:00`;
+            const [hour, minute] = eventTime.split(':').map(Number);
+            const endTotalMinutes = hour * 60 + minute + 30;
+            const endDay = new Date(`${ticket.due_date}T12:00:00Z`);
+            if (endTotalMinutes >= 1440) endDay.setUTCDate(endDay.getUTCDate() + 1);
+            const endDate = endDay.toISOString().slice(0, 10);
+            const endTime = `${String(Math.floor(endTotalMinutes / 60) % 24).padStart(2, '0')}:${String(endTotalMinutes % 60).padStart(2, '0')}:00`;
+            const event = {
+                id: eventId,
+                summary: `${ticket.ticket_code || `T-${ticket.id}`} – ${ticket.title}`,
+                description: [
+                    `Status: ${this.ticketStatusLabel(ticket.status)}`,
+                    `Bereich: ${ticket.area || 'Nicht zugeordnet'}`,
+                    `Zuständig: ${ticket.owner || 'Nicht zugeordnet'}`,
+                    ticket.description || ''
+                ].filter(Boolean).join('\n'),
+                start: { dateTime: startDateTime, timeZone },
+                end: { dateTime: `${endDate}T${endTime}`, timeZone },
+                attendees: user.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user.email) ? [{ email: user.email }] : []
+            };
+            const eventHash = JSON.stringify(event);
+            if (ticket.calendar_id === user.calendarId && ticket.calendar_event_id === eventId && ticket.calendar_event_hash === eventHash) continue;
+
+            const baseUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(user.calendarId)}/events`;
+            const existing = await this.googleCalendarRequest(`${baseUrl}/${eventId}`, 'GET');
+            if (existing) {
+                delete event.id;
+                await this.googleCalendarRequest(`${baseUrl}/${eventId}?sendUpdates=all`, 'PATCH', event);
+            } else {
+                await this.googleCalendarRequest(`${baseUrl}?sendUpdates=all`, 'POST', event);
+            }
+            await this.querySql(
+                `UPDATE ts_tickets SET calendar_id='${this.esc(user.calendarId)}', calendar_event_id='${eventId}', calendar_event_hash='${this.esc(eventHash)}' WHERE id=${Number(ticket.id)}`
+            );
+        }
+    }
+
+    async processDueNotifications() {
+        const timeZone = String(this.config.calendarTimezone || 'Europe/Berlin').trim();
+        const now = this.getLocalDateTime(timeZone);
+        const reminderTime = String(this.config.dueReminderTime || '09:00');
+        if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(reminderTime)) throw new Error('Erinnerungszeit muss im Format HH:MM angegeben werden.');
+        if (now.time < reminderTime) return;
+        const tickets = await this.querySql(
+            `SELECT id, ticket_code, title, owner, due_date, last_due_notification FROM ts_tickets WHERE status != 'done' AND due_date != '' AND due_date <= '${now.date}'`
+        );
+        for (const ticket of tickets) {
+            const reminderKey = JSON.stringify([ticket.due_date, ticket.owner || '']);
+            if (ticket.last_due_notification === reminderKey) continue;
+            const user = this.getNotificationUser(ticket.owner);
+            if (!user) {
+                if (ticket.owner) this.warnNotificationSetup(`owner:${ticket.owner}`, `Für den Owner „${ticket.owner}“ fehlt eine Personenzuordnung in den Instanzeinstellungen.`);
+                continue;
+            }
+            if (!user.notifyOnDue) continue;
+            if (!user.telegramUser) {
+                this.warnNotificationSetup(`telegram:${user.name}`, `Für ${user.name} ist keine Telegram-Zielperson eingetragen; Fälligkeitserinnerungen werden nicht zugestellt.`);
+                continue;
+            }
+            const label = ticket.ticket_code || `T-${ticket.id}`;
+            const reminder = ticket.due_date < now.date ? `⚠️ Aufgabe überfällig: ${label} – ${ticket.title}\nFällig: ${ticket.due_date}` : `⏰ Aufgabe fällig: ${label} – ${ticket.title}\nFällig: ${ticket.due_date}`;
+            if (await this.sendPrivateTelegram(user, reminder)) {
+                await this.querySql(`UPDATE ts_tickets SET last_due_notification='${this.esc(reminderKey)}' WHERE id=${Number(ticket.id)}`);
+            }
+        }
+    }
+
+    async processCompletionNotifications() {
+        const tickets = await this.querySql(
+            "SELECT id, ticket_code, title, created_by FROM ts_tickets WHERE status='done' AND created_by != '' AND completion_notification_sent_at = ''"
+        );
+        for (const ticket of tickets) {
+            const user = this.getNotificationUser(ticket.created_by);
+            if (!user) {
+                this.warnNotificationSetup(`creator:${ticket.created_by}`, `Für Ersteller „${ticket.created_by}“ fehlt eine Personenzuordnung; Erledigungsnachricht nicht zugestellt.`);
+                continue;
+            }
+            if (!user.notifyOnCompletion) continue;
+            if (!user.telegramUser) {
+                this.warnNotificationSetup(`telegram:${user.name}`, `Für ${user.name} ist keine Telegram-Zielperson eingetragen; Erledigungsnachrichten werden nicht zugestellt.`);
+                continue;
+            }
+            const label = ticket.ticket_code || `T-${ticket.id}`;
+            if (await this.sendPrivateTelegram(user, `✅ Aufgabe erledigt: ${label} – ${ticket.title}`)) {
+                await this.querySql(`UPDATE ts_tickets SET completion_notification_sent_at='${new Date().toISOString()}' WHERE id=${Number(ticket.id)}`);
+            }
+        }
+    }
+
+    async runScheduledWork() {
+        if (this.scheduledWorkRunning) return;
+        this.scheduledWorkRunning = true;
+        try {
+            try {
+                await this.processDueNotifications();
+                await this.processCompletionNotifications();
+            } catch (e) {
+                this.log.error('Benachrichtigungs-Check fehlgeschlagen: ' + e.message);
+            }
+            try {
+                await this.syncCalendarEvents();
+            } catch (e) {
+                this.log.error('Google-Kalender-Synchronisierung fehlgeschlagen: ' + e.message);
+            }
+        } finally {
+            this.scheduledWorkRunning = false;
+        }
+    }
+
     async updateTicketRecord(data) {
         const id = Number(data.id);
         if (!Number.isInteger(id) || id <= 0) throw new Error('Ungültige Ticket-ID.');
 
-        const rows = await this.querySql(`SELECT id, status FROM ts_tickets WHERE id=${id}`);
+        const rows = await this.querySql(`SELECT id, status, due_date FROM ts_tickets WHERE id=${id}`);
         if (!rows.length) throw new Error(`Ticket ${id} wurde nicht gefunden.`);
 
         const now = new Date().toISOString();
@@ -345,6 +610,12 @@ class Ticketsystem extends utils.Adapter {
         }
         for (const field of ['title', 'owner', 'due_date', 'priority', 'area', 'description']) {
             if (data[field] !== undefined) sets.push(`${field}='${this.esc(data[field])}'`);
+        }
+        if (data.due_date !== undefined && String(data.due_date) !== String(rows[0].due_date || '')) {
+            sets.push("last_due_notification=''");
+        }
+        if (requestedStatus !== undefined && requestedStatus !== 'done') {
+            sets.push("completion_notification_sent_at=''");
         }
 
         const addedSteps = [];
@@ -401,8 +672,14 @@ class Ticketsystem extends utils.Adapter {
     async deleteTicket(id) {
         const ticketId = Number(id);
         if (!Number.isInteger(ticketId) || ticketId <= 0) throw new Error('Ungültige Ticket-ID.');
-        const ticket = await this.querySql(`SELECT id FROM ts_tickets WHERE id=${ticketId}`);
+        const ticket = await this.querySql(`SELECT id, calendar_id, calendar_event_id FROM ts_tickets WHERE id=${ticketId}`);
         if (!ticket.length) throw new Error(`Ticket ${ticketId} wurde nicht gefunden.`);
+        if (ticket[0].calendar_id && ticket[0].calendar_event_id) {
+            await this.googleCalendarRequest(
+                `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(ticket[0].calendar_id)}/events/${ticket[0].calendar_event_id}`,
+                'DELETE'
+            );
+        }
         await this.querySql(`DELETE FROM ts_ticket_steps WHERE ticket_id=${ticketId}`);
         await this.querySql(`DELETE FROM ts_ticket_history WHERE ticket_id=${ticketId}`);
         await this.querySql(`DELETE FROM ts_tickets WHERE id=${ticketId}`);
@@ -418,20 +695,37 @@ class Ticketsystem extends utils.Adapter {
                     status TEXT DEFAULT 'open',
                     priority TEXT DEFAULT 'normal',
                     source TEXT DEFAULT 'Rüdiger',
+                    created_by TEXT DEFAULT '',
                     owner TEXT DEFAULT '',
                     due_date TEXT DEFAULT '',
                     area TEXT DEFAULT '',
                     description TEXT DEFAULT '',
+                    last_due_notification TEXT DEFAULT '',
+                    completion_notification_sent_at TEXT DEFAULT '',
+                    calendar_id TEXT DEFAULT '',
+                    calendar_event_id TEXT DEFAULT '',
+                    calendar_event_hash TEXT DEFAULT '',
                     created_at TEXT,
                     updated_at TEXT
                 )
             `);
             const columns = await this.querySql('PRAGMA table_info(ts_tickets)');
             const columnNames = columns.map((column) => column.name);
+            if (!columnNames.includes('created_by')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN created_by TEXT DEFAULT ''");
             if (!columnNames.includes('owner')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN owner TEXT DEFAULT ''");
             if (!columnNames.includes('due_date')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN due_date TEXT DEFAULT ''");
             if (!columnNames.includes('area')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN area TEXT DEFAULT ''");
             if (!columnNames.includes('description')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN description TEXT DEFAULT ''");
+            if (!columnNames.includes('last_due_notification')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN last_due_notification TEXT DEFAULT ''");
+            if (!columnNames.includes('completion_notification_sent_at')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN completion_notification_sent_at TEXT DEFAULT ''");
+            if (!columnNames.includes('calendar_id')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN calendar_id TEXT DEFAULT ''");
+            if (!columnNames.includes('calendar_event_id')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN calendar_event_id TEXT DEFAULT ''");
+            if (!columnNames.includes('calendar_event_hash')) await this.querySql("ALTER TABLE ts_tickets ADD COLUMN calendar_event_hash TEXT DEFAULT ''");
+            for (const user of this.getNotificationUsers()) {
+                await this.querySql(
+                    `UPDATE ts_tickets SET created_by='${this.esc(user.name)}' WHERE created_by='' AND status != 'done' AND LOWER(source)=LOWER('${this.esc(user.name)}')`
+                );
+            }
 
             await this.querySql(`
                 CREATE TABLE IF NOT EXISTS ts_shopping (
@@ -530,6 +824,7 @@ class Ticketsystem extends utils.Adapter {
     async createTicket(rawVal) {
         let title = '';
         let source = 'Rüdiger';
+        let createdBy = '';
         let owner = '';
         let dueDate = '';
         let area = '';
@@ -540,6 +835,11 @@ class Ticketsystem extends utils.Adapter {
             title = String(parsed.text || parsed.title || '').trim();
             const rawSource = String(parsed.user || parsed.source || 'Rüdiger').trim();
             source = rawSource.toLowerCase() === 'smartwatch' ? 'Rüdiger' : rawSource;
+            const rawCreator = String(parsed.created_by || parsed.user || '').trim();
+            createdBy = rawCreator.toLowerCase() === 'smartwatch' ? 'Rüdiger' : rawCreator;
+            if (!createdBy && parsed.source && !['admin', 'webeditor'].includes(String(parsed.source).toLowerCase())) {
+                createdBy = String(parsed.source).trim();
+            }
             owner = String(parsed.owner || '').trim();
             dueDate = String(parsed.due_date || '').trim();
             area = String(parsed.area || '').trim();
@@ -558,8 +858,8 @@ class Ticketsystem extends utils.Adapter {
             const code = 'T-' + String(nextId).padStart(4, '0');
 
             await this.querySql(`
-                INSERT INTO ts_tickets (ticket_code, title, status, priority, source, owner, due_date, area, created_at, updated_at)
-                VALUES ('${this.esc(code)}', '${this.esc(title)}', 'open', '${this.esc(priority)}', '${this.esc(source)}', '${this.esc(owner)}', '${this.esc(dueDate)}', '${this.esc(area)}', '${now}', '${now}')
+                INSERT INTO ts_tickets (ticket_code, title, status, priority, source, created_by, owner, due_date, area, created_at, updated_at)
+                VALUES ('${this.esc(code)}', '${this.esc(title)}', 'open', '${this.esc(priority)}', '${this.esc(source)}', '${this.esc(createdBy)}', '${this.esc(owner)}', '${this.esc(dueDate)}', '${this.esc(area)}', '${now}', '${now}')
             `);
 
             await this.setStateAsync('last_ticket', `${code}: ${title}`, true);
@@ -571,7 +871,14 @@ class Ticketsystem extends utils.Adapter {
             await this.writeCentralLog(`Neues Ticket ${code} erstellt: "${title}" (${source})`, 'success');
             this.log.info(`SQL-Ticket erstellt: ${code} – "${title}" (${source})`);
             if (inserted && inserted[0]) {
-                this.sendTicketCard(inserted[0], '🆕 Neues Ticket');
+                const configuredUsers = this.getNotificationUsers();
+                if (!configuredUsers.length) {
+                    this.sendTicketCard(inserted[0], '🆕 Neues Ticket');
+                } else {
+                    for (const user of configuredUsers.filter((item) => item.notifyOnNewTicket && item.telegramUser)) {
+                        this.sendTicketCard(inserted[0], '🆕 Neues Ticket', user.telegramUser);
+                    }
+                }
             }
             return inserted && inserted[0] ? inserted[0] : null;
         } catch (e) {
@@ -581,7 +888,7 @@ class Ticketsystem extends utils.Adapter {
         }
     }
 
-    sendTicketCard(t, prefix = '🎫') {
+    sendTicketCard(t, prefix = '🎫', telegramUser = '') {
         const owner = t.owner || 'nicht zugeordnet';
         const due = t.due_date || 'kein Datum';
         const statusMap = { open: 'Offen', to_complete: 'Zu vervollständigen', in_progress: 'In Arbeit', done: 'Erledigt' };
@@ -601,6 +908,7 @@ class Ticketsystem extends utils.Adapter {
         this.sendTo(this.telegramInstance, 'send', {
             text,
             parse_mode: 'HTML',
+            ...(telegramUser ? { user: telegramUser } : {}),
             reply_markup: {
                 inline_keyboard: [
                     [
@@ -711,7 +1019,8 @@ class Ticketsystem extends utils.Adapter {
             const ticketId = Number(mStatus[1]);
             const status = mStatus[2];
             const previous = await this.querySql(`SELECT status FROM ts_tickets WHERE id=${ticketId}`);
-            await this.querySql(`UPDATE ts_tickets SET status='${status}', updated_at='${new Date().toISOString()}' WHERE id=${ticketId}`);
+            const resetCompletion = previous[0] && previous[0].status !== status && status !== 'done' ? ", completion_notification_sent_at=''" : '';
+            await this.querySql(`UPDATE ts_tickets SET status='${status}'${resetCompletion}, updated_at='${new Date().toISOString()}' WHERE id=${ticketId}`);
             if (previous[0] && previous[0].status !== status) {
                 await this.recordTicketHistory(ticketId, 'Status geändert', `${this.ticketStatusLabel(previous[0].status)} → ${this.ticketStatusLabel(status)}`);
             }
@@ -723,19 +1032,8 @@ class Ticketsystem extends utils.Adapter {
     }
 
     scheduleOverdueCheck() {
-        this.overdueTimer = setInterval(async () => {
-            try {
-                const today = new Date().toISOString().slice(0, 10);
-                const rows = await this.querySql(
-                    `SELECT * FROM ts_tickets WHERE status != 'done' AND due_date != '' AND due_date < '${today}'`
-                );
-                for (const t of rows) {
-                    this.sendTicketCard(t, '⚠️ ÜBERFÄLLIG:');
-                }
-            } catch (e) {
-                this.log.error('Fälligkeits-Check fehlgeschlagen: ' + e.message);
-            }
-        }, 24 * 60 * 60 * 1000);
+        this.overdueTimer = setInterval(() => this.runScheduledWork(), 60 * 1000);
+        this.runScheduledWork();
     }
 
     async addShoppingItem(rawVal, defaultSource = 'voice') {
@@ -795,7 +1093,8 @@ class Ticketsystem extends utils.Adapter {
                 const previous = await this.querySql(`SELECT status FROM ts_tickets WHERE id=${id}`);
                 if (!previous.length) throw new Error(`Ticket ${id} wurde nicht gefunden.`);
                 const now = new Date().toISOString();
-                await this.querySql(`UPDATE ts_tickets SET status='${this.esc(msg.status)}', updated_at='${now}' WHERE id=${id}`);
+                const resetCompletion = previous[0].status !== msg.status && msg.status !== 'done' ? ", completion_notification_sent_at=''" : '';
+                await this.querySql(`UPDATE ts_tickets SET status='${this.esc(msg.status)}'${resetCompletion}, updated_at='${now}' WHERE id=${id}`);
                 if (previous[0].status !== msg.status) {
                     await this.recordTicketHistory(id, 'Status geändert', `${this.ticketStatusLabel(previous[0].status)} → ${this.ticketStatusLabel(msg.status)}`);
                 }
@@ -815,7 +1114,7 @@ class Ticketsystem extends utils.Adapter {
                     `INSERT INTO ts_ticket_steps (ticket_id, title, done, created_at) VALUES (${id}, '${this.esc(title)}', 0, '${new Date().toISOString()}')`
                 );
                 if (ticket[0].status === 'done') {
-                    await this.querySql(`UPDATE ts_tickets SET status='to_complete', updated_at='${new Date().toISOString()}' WHERE id=${id}`);
+                    await this.querySql(`UPDATE ts_tickets SET status='to_complete', completion_notification_sent_at='', updated_at='${new Date().toISOString()}' WHERE id=${id}`);
                     await this.recordTicketHistory(id, 'Status geändert', 'Erledigt → Zu vervollständigen');
                 }
                 await this.recordTicketHistory(id, 'Punkt hinzugefügt', title);

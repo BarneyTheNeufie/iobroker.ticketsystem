@@ -23,6 +23,14 @@ Die Editorseite bietet Status-, Bereichs- und Ownerfilter, Sortierung nach Fäll
 
 Der Editor benötigt keine Anmeldung und akzeptiert Verbindungen nur aus privaten IPv4-/IPv6-Netzen. Den Port nicht ins Internet weiterleiten.
 
+## Benachrichtigungen und Kalender
+
+Im Instanz-Reiter **Benachrichtigungen & Kalender** wird pro Person der Anzeigename (muss dem Owner bzw. Ersteller eines Tickets entsprechen), der Telegram-Benutzer, der Empfang neuer Tickets, Fälligkeitserinnerungen und Erledigungsnachrichten sowie der Zielkalender konfiguriert. Fälligkeitserinnerungen werden am Fälligkeitstag zur eingestellten Uhrzeit zugestellt; überfällige Tickets werden nicht täglich erneut gemeldet. Bei Erledigung wird der eingetragene Ersteller informiert.
+
+Für Google Calendar müssen API-OAuth-Client-ID, Client-Secret und Refresh-Token sowie je Person die Kalender-ID angegeben werden. E-Mail-Adressen werden ausschließlich als Gäste zu den Kalendereinträgen eingeladen; es gibt keinen direkten E-Mail-Versand. Ticket-Ersteller müssen beim Anlegen angegeben werden. Bei älteren Tickets kann der Ersteller unbekannt sein und dann keine Erledigungsnachricht erhalten.
+
+Der Reiter **Anleitung** in der Instanzkonfiguration enthält die Einrichtungsfolge und Links zu Google Cloud und OAuth 2.0 Playground. Zugangsdaten nur in den Instanzeinstellungen eintragen, nicht in Tickets, Logs oder GitHub.
+
 ## Einkaufsliste
 
 Artikel haben die Status **Offen** und **Besorgt**. „Besorgt“ gilt sowohl für Artikel im Einkaufswagen als auch für bereits gekaufte Artikel. Die Admin-Oberfläche kann offene oder besorgte Artikel getrennt beziehungsweise gemeinsam anzeigen; die gewählte Ansicht bleibt im Browser gespeichert.
